@@ -1,0 +1,21 @@
+services:
+  mtrss:
+    build: .
+    image: mtrss:local
+    container_name: mtrss
+    restart: always
+    ports:
+      - "7788:7788"
+    # 让容器内可以用 host.docker.internal 访问宿主机上的 qBittorrent
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/data
+      - PORT=7788
+    volumes:
+      # 配置、历史记录、日志都存这里，备份这个目录即可
+      - ./data:/data
+      # 可选：只读挂载媒体库（用于「这一集是否已在本地」去重）
+      # 容器内路径固定为 /Media，左边换成 qBittorrent 实际落盘目录
+      # - /你的/媒体库/目录:/Media:ro

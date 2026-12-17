@@ -1,0 +1,14 @@
+# 运行时数据：配置里含 qB 密码 / TMDB Key / 代理地址，不入库
+data/
+*.log
+*.log.1
+# Python 缓存与本地备份
+__pycache__/
+*.pyc
+*.bak
+*.bak[0-9]*
+*.orig
+# 编辑器 / 系统
+.DS_Store
+.idea/
+.vscode/
