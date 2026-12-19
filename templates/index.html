@@ -292,6 +292,11 @@
   }
   .tabpane{display:none}
   .tabpane.active{display:block}
+  /* 左右滑动切页动效 */
+  @keyframes swipeInNext{from{opacity:.35; transform:translateX(28px)} to{opacity:1; transform:none}}
+  @keyframes swipeInPrev{from{opacity:.35; transform:translateX(-28px)} to{opacity:1; transform:none}}
+  .swipe-in-next{animation:swipeInNext .22s cubic-bezier(.22,1,.36,1) both}
+  .swipe-in-prev{animation:swipeInPrev .22s cubic-bezier(.22,1,.36,1) both}
 
   .toast{
     position:fixed; bottom:24px; left:50%; transform:translateX(-50%);
@@ -347,7 +352,7 @@
     border:1px solid var(--app-border);box-shadow:0 8px 22px rgba(0,0,0,.22);
     transition:transform .18s, box-shadow .18s}
   .pcard:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.3)}
-  .pcard img{width:100%;height:100%;object-fit:cover;display:block}
+  .pcard img{position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block}
   .pcard-ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
     font-size:34px;font-weight:800;color:rgba(255,255,255,.35)}
   .pcard-body{position:absolute;left:0;right:0;bottom:0;padding:30px 10px 10px;
@@ -541,6 +546,10 @@
   .sheet-body .field{display:flex; flex-direction:column; gap:6px}
   .sheet-body .field label{font-size:12px; color:var(--dim); font-weight:600; margin:0}
   .sheet-body .field-row{display:grid; grid-template-columns:1fr 1fr; gap:12px}
+  .pack-mode #m_eprow{grid-template-columns:1fr}
+  .se-pack-tip{padding:8px 10px; border-radius:10px; background:var(--accent-soft);
+    border:1px solid rgba(64,158,255,.26); font-size:11.5px; line-height:1.55; color:var(--text)}
+  .se-pack-tip b{color:var(--accent)}
   .sheet-del{padding:4px 11px; font-size:12px; color:var(--err);
     border-color:var(--err-border); background:var(--no-bg)}
   .sheet-foot{display:flex; gap:10px; padding:12px 18px 18px; flex:none}
@@ -908,6 +917,35 @@
   .dl-empty-title{font-size:14px; font-weight:600; color:var(--text); line-height:1.45; word-break:break-word}
   .dl-empty-desc{font-size:12px; color:var(--dim); line-height:1.6; word-break:break-word}
   .dl-list{display:flex; flex-direction:column; gap:12px; padding-bottom:28px}
+  /* 已完成按标签/番剧名分组折叠 */
+  .dl-group{display:flex; flex-direction:column; overflow:hidden; border-radius:14px;
+    border:1px solid var(--app-border); background:var(--app-surface);
+    box-shadow:var(--app-inner-highlight), var(--app-shadow);
+    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    transition:border-color .18s}
+  .dl-group.is-open{border-color:var(--app-border-hover)}
+  .dl-group-head{position:relative; width:100%; display:flex; align-items:center; gap:9px; padding:13px 14px;
+    border:none; border-radius:0; background:transparent; color:var(--text); text-align:left;
+    box-shadow:none; cursor:pointer; font:inherit; transition:background-color .16s}
+  .dl-group-progress{position:absolute; left:0; right:0; bottom:0; height:2.5px; pointer-events:none; overflow:hidden}
+  .dl-group-progress i{display:block; height:100%; border-radius:0 999px 999px 0;
+    background:linear-gradient(90deg,var(--brand),#f59e0b); transition:width .35s cubic-bezier(.22,1,.36,1)}
+  .dl-group-pct{display:inline-flex; align-items:center; height:20px; padding:0 2px; font-size:12px; font-weight:700;
+    font-variant-numeric:tabular-nums; color:var(--brand)}
+  .dl-group-head:hover{background:var(--fill-light)}
+  .dl-group-caret{flex:none; display:inline-flex; align-items:center; color:var(--dim); transition:transform .18s ease}
+  .dl-group.is-open .dl-group-caret{transform:rotate(90deg)}
+  .dl-group-name{flex:1; min-width:0; font-size:13.5px; font-weight:650; line-height:1.4; color:var(--text);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .dl-group-meta{flex:none; margin-left:auto; display:inline-flex; align-items:center; gap:8px;
+    font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap}
+  .dl-group-count{display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:999px;
+    font-size:11px; font-weight:650; line-height:1; color:var(--brand); background:var(--brand-soft);
+    border:1px solid var(--brand-line)}
+  .dl-group-size{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11.5px}
+  .dl-group-body{display:flex; flex-direction:column; gap:10px; padding:0 10px 10px}
+  .dl-group:not(.is-open) .dl-group-body{display:none}
+  .dl-group-body .dl-card{box-shadow:none}
   .dl-card{position:relative; overflow:hidden; display:flex; flex-direction:column; gap:12px;
     padding:16px 18px; border-radius:14px; border:1px solid var(--app-border);
     background:var(--app-surface-strong); box-shadow:var(--app-inner-highlight), var(--app-shadow);
@@ -919,7 +957,20 @@
   .dl-card.tone-warning::before{background:var(--warn)}
   .dl-card:hover{border-color:var(--app-border-hover); background:var(--app-surface-hover)}
   .dl-card-head{display:flex; align-items:flex-start; justify-content:space-between; gap:12px}
-  .dl-name{min-width:0; flex:1; margin:0; font-size:14px; font-weight:600; line-height:1.45;
+  .dl-head-main{min-width:0; flex:1; display:flex; flex-direction:column; gap:4px}
+  .dl-name-line{min-width:0; display:flex; align-items:flex-start; gap:6px}
+  .dl-origin{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; line-height:1.45;
+    color:var(--dim); opacity:.82; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .dl-season-chip{flex-shrink:0; display:inline-flex; align-items:center; height:20px; margin-top:1px; padding:0 7px;
+    border-radius:6px; font-size:11px; font-weight:650; line-height:1; white-space:nowrap;
+    color:var(--warn); background:var(--promo-bg); border:1px solid rgba(245,158,11,.32)}
+  .dl-ep-chip{flex-shrink:0; display:inline-flex; align-items:center; height:20px; margin-top:1px; padding:0 7px;
+    border-radius:6px; font-size:11px; font-weight:650; line-height:1; white-space:nowrap;
+    color:var(--ok); background:var(--free-bg); border:1px solid rgba(52,211,153,.3)}
+  .dl-kind-badge{flex-shrink:0; display:inline-flex; align-items:center; height:20px; margin-top:1px; padding:0 7px;
+    border-radius:6px; font-size:11px; font-weight:650; line-height:1; white-space:nowrap;
+    color:var(--brand); background:var(--brand-soft); border:1px solid var(--brand-line)}
+  .dl-name{min-width:0; flex:0 1 auto; margin:0; font-size:14px; font-weight:600; line-height:1.45;
     color:var(--text); overflow-wrap:anywhere}
   .dl-state-pill{flex-shrink:0; display:inline-flex; align-items:center; gap:6px; height:24px; padding:0 10px;
     border-radius:999px; font-size:11px; font-weight:650; line-height:1; white-space:nowrap;
@@ -946,6 +997,58 @@
     font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
     font-size:12px; font-variant-numeric:tabular-nums; color:var(--dim)}
   .dl-size-sep{opacity:.5}
+  /* 每张任务卡片自己的操作：暂停/继续 + 删除 */
+  .dl-card-side{margin-left:auto; display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end}
+  .dl-card-side .dl-size-info{margin-left:0}
+  .dl-card-actions{display:inline-flex; align-items:center; gap:5px}
+  .dl-act-btn{display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0;
+    border-radius:8px; border:1px solid var(--app-border); background:var(--fill-light); color:var(--dim);
+    cursor:pointer; box-shadow:none; flex:none;
+    transition:color .15s, border-color .15s, background-color .15s}
+  .dl-act-btn svg{width:14px; height:14px; display:block; pointer-events:none}
+  .dl-act-btn:hover{color:var(--text); border-color:var(--app-border-hover); background:var(--app-surface-hover)}
+  .dl-act-btn.is-danger:hover{color:#ef4444; border-color:rgba(239,68,68,.42); background:rgba(239,68,68,.08)}
+  .cf-soft{background:#fff1e8; color:#c2410c}
+  .cf-soft:hover{background:#ffe4d3; color:#9a3412}
+  [data-theme="dark"] .cf-soft{background:#f9731624; color:#fdba74}
+  [data-theme="dark"] .cf-soft:hover{background:#f9731638; color:#fed7aa}
+  .dl-del-foot{flex-wrap:wrap}
+  .dl-del-foot button{flex:1 1 auto}
+  .cf-body .dl-del-name{display:block; margin-top:6px; font-size:12.5px; color:var(--dim); word-break:break-all}
+  .cf-body .dl-del-tip{display:block; margin-top:4px; font-size:12.5px; color:#9ca3af; line-height:1.55}
+  [data-theme="dark"] .cf-body .dl-del-tip{color:#8b95a5}
+  /* 已完成卡片：去掉进度条，紧凑展示 */
+  .dl-card.is-done{gap:9px; padding:12px 14px 12px 16px}
+  .dl-card.is-done .dl-card-head{flex-direction:row; align-items:center; gap:8px}
+  .dl-card.is-done .dl-name-line{align-items:center}
+  /* 单集按季合并成一个连续块：左侧色条贯穿整季，集与集之间只隔细分隔线 */
+  .dl-ep-block{position:relative; overflow:hidden; border-radius:14px;
+    border:1px solid var(--app-border); background:var(--app-surface-strong);
+    box-shadow:var(--app-inner-highlight), var(--app-shadow);
+    backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+    transition:border-color .18s}
+  .dl-ep-block:hover{border-color:var(--app-border-hover)}
+  .dl-ep-block::before{content:""; position:absolute; left:0; top:0; bottom:0; width:3px;
+    background:var(--brand); z-index:1}
+  .dl-ep-block.tone-success::before{background:var(--ok)}
+  .dl-ep-block.tone-warning::before{background:var(--warn)}
+  .dl-ep-block-head{width:100%; display:flex; align-items:center; gap:8px; padding:11px 14px 6px 16px;
+    border:none; border-radius:0; background:transparent; color:inherit; font:inherit; text-align:left;
+    box-shadow:none; cursor:pointer; transition:background-color .16s}
+  .dl-ep-block-head:hover{background:var(--fill-light)}
+  .dl-ep-block.is-collapsed .dl-ep-block-head{padding-bottom:11px}
+  .dl-ep-block-head .dl-season-chip{margin-top:0}
+  .dl-ep-block-name{min-width:0; font-size:13.5px; font-weight:650; line-height:1.4; color:var(--text);
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .dl-ep-caret{transform:rotate(90deg)}
+  .dl-ep-block-head[aria-expanded="false"] .dl-ep-caret{transform:none}
+  .dl-ep-block-count{margin-left:auto; font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums}
+  .dl-ep-block .dl-card.is-row{position:relative; overflow:visible; border:none; border-radius:0;
+    background:transparent; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
+    padding:12px 14px 12px 16px}
+  .dl-ep-block .dl-card.is-row + .dl-card.is-row{border-top:1px solid var(--app-border)}
+  .dl-ep-block .dl-card.is-row::before{display:none}
+  .dl-ep-block .dl-card.is-row:hover{background:var(--app-surface-hover)}
   @media(max-width:700px){
     .dl-title{font-size:20px}
     .dl-toolbar{gap:8px; align-items:center}
@@ -1013,6 +1116,8 @@
     padding:1px 6px; border-radius:999px; background:var(--tag-bg)}
   .pv-suggest-kind{font-size:10px; font-weight:700; color:var(--brand);
     padding:1px 6px; border-radius:999px; background:var(--brand-soft); border:1px solid var(--brand-line)}
+  .pv-suggest-kind.is-pack{color:var(--accent); background:var(--accent-soft);
+    border-color:rgba(64,158,255,.28); white-space:nowrap}
   .pv-suggest-add{
     height:24px; padding:0 10px; border-radius:999px; border:none;
     background:var(--brand-soft); color:var(--brand); font-size:11.5px; font-weight:700;
@@ -1644,12 +1749,8 @@
                 <label>分类</label>
                 <input type="text" id="qb_cat" placeholder="m-team">
               </div>
-              <div class="set-field">
-                <label>标签（手动添加用，逗号分隔，可留空）</label>
-                <input type="text" id="qb_tags" placeholder="动漫" title="手动添加种子时打到 qB 任务上的标签；订阅下载默认用订阅名称，单个订阅可单独填标签覆盖">
-              </div>
             </div>
-            <p class="hint" style="margin-top:0">API Key 在 qBittorrent 的「设置 → Web UI → API Key」里生成，需要 qB 5.2 以上；默认隐藏，点输入框右侧的眼睛可查看、点复制可复制。qB 任务标签：订阅下载默认用<b>订阅名称</b>（如「斗破苍穹」），单个订阅可在「高级设置 → 标签」里填自己的标签覆盖；这里填的标签用于手动添加的种子（以及订阅名为空时兜底）。</p>
+            <p class="hint" style="margin-top:0">API Key 在 qBittorrent 的「设置 → Web UI → API Key」里生成，需要 qB 5.2 以上；默认隐藏，点输入框右侧的眼睛可查看、点复制可复制。qB 任务标签：订阅下载默认用<b>订阅名称</b>（如「斗破苍穹」），单个订阅可在「高级设置 → 标签」里填自己的标签覆盖；手动添加合集/电影时在确认页单独填标签，留空默认用片名/合集名。</p>
             <p class="hint" style="margin-top:0">地址为什么是 <code>host.docker.internal:8081</code>：mtrss 跑在 Docker 容器里，容器内的 <code>127.0.0.1</code> 是容器自己而不是 NAS；<code>host.docker.internal</code> 是 compose 里通过 <code>extra_hosts: host-gateway</code> 映射的宿主机别名，<code>8081</code> 是 qBittorrent WebUI 在 NAS 上监听的端口。如果 mtrss 用 host 网络部署，可改回 <code>http://127.0.0.1:8081</code>；若和 qB 在同一个 Docker 网络，也可以填 <code>http://qB容器名:8081</code>。改完点右上角「测试连接」确认。</p>
           </div>
         </div>
@@ -1932,9 +2033,9 @@
           <div class="set-fields">
             <div class="set-field">
               <label>RSS / 通用 HTTP 代理地址</label>
-              <input type="text" id="net_proxy" class="mono" placeholder="http://192.168.1.2:7890" autocomplete="off" spellcheck="false">
+              <input type="text" id="net_proxy" class="mono" placeholder="http://192.168.1.103:7890" autocomplete="off" spellcheck="false">
             </div>
-            <p class="hint" style="margin-top:0">支持 <code>http://</code> 与 <code>socks5://</code> 地址，例如 <code>http://192.168.1.2:7890</code>；留空表示直连。修改后点右上角「保存」生效。</p>
+            <p class="hint" style="margin-top:0">支持 <code>http://</code> 与 <code>socks5://</code> 地址，例如 <code>http://192.168.1.103:7890</code>；留空表示直连。修改后点右上角「保存」生效。</p>
           </div>
         </div>
         <div class="set-card">
@@ -1947,7 +2048,7 @@
           <div class="set-fields">
             <div class="set-field">
               <label>TMDB / 海报代理地址</label>
-              <input type="text" id="tmdb_proxy" class="mono" placeholder="http://192.168.1.2:7890" autocomplete="off" spellcheck="false">
+              <input type="text" id="tmdb_proxy" class="mono" placeholder="http://192.168.1.103:7890" autocomplete="off" spellcheck="false">
             </div>
             <p class="hint" style="margin-top:0">国内网络直连 <code>api.themoviedb.org</code> 会被 DNS 污染，建议填写；RSS 抓取不受此项影响。</p>
           </div>
@@ -2085,19 +2186,37 @@ function toast(msg, type){
 }
 
 async function api(path, opt){
-  const r = await fetch(path, opt);
-  let data = null;
-  try{ data = await r.json(); }catch(e){}
-  if(!r.ok){
-    // 后端拒绝时会带 {ok:false, error:'...'}，把具体原因透出来，
-    // 不要只显示 "HTTP 400"，用户才知道是重复订阅之类的问题。
-    const msg = (data && (data.error || data.msg)) || ('HTTP ' + r.status);
-    const err = new Error(msg);
-    err.status = r.status;
-    err.data = data;
-    throw err;
+  let req = opt || {};
+  let timer = null;
+  // 可选超时：初始化拉配置时网络卡死也能自动重试，不会一直转圈
+  if(req.timeoutMs){
+    const { timeoutMs, ...rest } = req;
+    const ctrl = new AbortController();
+    req = { ...rest, signal: ctrl.signal };
+    timer = setTimeout(()=>{ try{ ctrl.abort(); }catch(e){} }, timeoutMs);
   }
-  return data || {};
+  try{
+    let r;
+    try{ r = await fetch(path, req); }
+    catch(e){
+      if(e && e.name === 'AbortError') throw new Error('请求超时');
+      throw e;
+    }
+    let data = null;
+    try{ data = await r.json(); }catch(e){}
+    if(!r.ok){
+      // 后端拒绝时会带 {ok:false, error:'...'}，把具体原因透出来，
+      // 不要只显示 "HTTP 400"，用户才知道是重复订阅之类的问题。
+      const msg = (data && (data.error || data.msg)) || ('HTTP ' + r.status);
+      const err = new Error(msg);
+      err.status = r.status;
+      err.data = data;
+      throw err;
+    }
+    return data || {};
+  }finally{
+    if(timer) clearTimeout(timer);
+  }
 }
 
 // ---------------- 主题切换
@@ -2148,12 +2267,107 @@ function switchTab(name){
   if(name === 'logs'){ logAutoInit(); ensureLogTimer(); loadLogs(true); }
   if(name === 'history') startDlPolling(); else stopDlPolling();
   if(name === 'home') loadHome();
-  if(name === 'subs') renderSubs();
+  if(name === 'subs') refreshSubsConfig();
   if(name === 'settings') ensureSetTab();
   updateLogTopBtn();
   // 记到地址栏：刷新还能停在同一个页签，也能直接发链接
   try{ if(location.hash !== '#' + name) history.replaceState(null, '', '#' + name); }catch(e){}
 }
+
+// ---------------- 空白区域左右滑动切换页面 / 页内分类（触摸屏）
+(function initSwipeNav(){
+  const X_MIN = 56, Y_MAX = 70;
+  const MAIN_ORDER = ['home', 'subs', 'history', 'logs', 'settings'];
+  const DL_ORDER_TABS = ['downloading', 'completed'];
+  const NO_SWIPE_SEL = '.sheet-mask, .confirm-mask, .set-tabs, .sub-seg, .dl-tab-pills, .pv-pills, ' +
+    'input, textarea, select, button, a, label, summary, [contenteditable="true"], [role="slider"]';
+  let st = null;
+
+  function activePaneId(){
+    const p = document.querySelector('.tabpane.active');
+    return p ? p.id : '';
+  }
+  function inHorizontalScroller(el){
+    while(el && el !== document.body && el.nodeType === 1){
+      const cs = getComputedStyle(el);
+      if((cs.overflowX === 'auto' || cs.overflowX === 'scroll') && el.scrollWidth > el.clientWidth + 2) return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+  function canStart(target){
+    if(!target || target.nodeType !== 1) return false;
+    if(target.closest(NO_SWIPE_SEL)) return false;
+    return !inHorizontalScroller(target);
+  }
+  // dir: 1 = 向左滑（去下一项），-1 = 向右滑（回上一项）
+  function navTarget(dir){
+    const id = activePaneId();
+    if(id === 'pane-history'){
+      const n = DL_ORDER_TABS[DL_ORDER_TABS.indexOf(DL_TAB) + dir];
+      return n ? {slideEl: id, run: ()=>setDlTab(n)} : null;
+    }
+    if(id === 'pane-home' || id === 'pane-subs' || id === 'pane-logs'){
+      const n = MAIN_ORDER[MAIN_ORDER.indexOf(id.slice(5)) + dir];
+      return n ? {slideEl: 'pane-' + n, run: ()=>switchTab(n)} : null;
+    }
+    return null;
+  }
+  function playSlide(elId, dir){
+    const el = document.getElementById(elId);
+    if(!el) return;
+    el.classList.remove('swipe-in-next', 'swipe-in-prev');
+    void el.offsetWidth;   // 连续快滑时重放动画
+    const cls = dir > 0 ? 'swipe-in-next' : 'swipe-in-prev';
+    el.classList.add(cls);
+    let timer = null;
+    const clear = ()=>{ el.classList.remove('swipe-in-next', 'swipe-in-prev'); if(timer) clearTimeout(timer); timer = null; };
+    el.addEventListener('animationend', clear, {once: true});
+    timer = setTimeout(clear, 420);
+  }
+
+  document.addEventListener('touchstart', e=>{
+    st = null;
+    if(e.touches.length !== 1) return;
+    if(!canStart(e.target)) return;
+    const p = e.touches[0];
+    st = {x: p.clientX, y: p.clientY, t: Date.now(), axis: 0};
+  }, {passive: true});
+
+  document.addEventListener('touchmove', e=>{
+    if(!st) return;
+    if(e.touches.length !== 1){ st = null; return; }
+    const p = e.touches[0];
+    const dx = p.clientX - st.x, dy = p.clientY - st.y;
+    if(!st.axis){
+      if(Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
+      if(Math.abs(dx) > Math.abs(dy) * 1.6) st.axis = 1;   // 横向滑动
+      else { st.axis = 2; return; }                         // 纵向滚动，放弃
+    }
+    if(st.axis !== 1) return;
+    // 已确认横向：阻止页面跟着纵向滚动，也让浏览器边缘返回手势尽量让位
+    if(e.cancelable) e.preventDefault();
+  }, {passive: false});
+
+  document.addEventListener('touchend', e=>{
+    if(!st) return;
+    const s = st; st = null;
+    if(s.axis !== 1) return;
+    const p = e.changedTouches && e.changedTouches[0];
+    if(!p) return;
+    const dx = p.clientX - s.x, dy = p.clientY - s.y;
+    if(Math.abs(dx) < X_MIN || Math.abs(dy) > Y_MAX) return;
+    const speed = Math.abs(dx) / Math.max(1, Date.now() - s.t);
+    if(speed < 0.25 && Math.abs(dx) < 90) return;          // 太慢且距离不够远不触发
+    const dir = dx < 0 ? 1 : -1;
+    const target = navTarget(dir);
+    if(!target) return;
+    target.run();
+    playSlide(target.slideEl, dir);
+  }, {passive: true});
+
+  document.addEventListener('touchcancel', ()=>{ st = null; }, {passive: true});
+})();
 
 // ---------------- TMDB 辅助
 function tmdbUrl(id, isMovie){
@@ -2275,8 +2489,9 @@ function onManualLinksInput(){
   }
 }
 function openManualModal(){
+  cancelManualTokens(MANUAL_ITEMS);
   MANUAL_ITEMS = []; MANUAL_PARSE_FAILS = []; MANUAL_DONE_OK = false; MANUAL_DONE_TITLE = '';
-  ['ml_links','ml_path'].forEach(id=>{
+  ['ml_links','ml_path','ml_tags'].forEach(id=>{
     const el = document.getElementById(id);
     if(el) el.value = '';
   });
@@ -2294,14 +2509,31 @@ function openManualModal(){
   if(mask) mask.classList.add('show');
   setTimeout(()=>{ try{ document.getElementById('ml_links').focus(); }catch(e){} }, 80);
 }
+function cancelManualTokens(items){
+  const list = (items || []).map(it=>String((it && it.token) || '').trim()).filter(Boolean);
+  if(!list.length) return;
+  try{
+    // 只清 mtrss 内存里暂存的 .torrent 字节，不涉及 qBittorrent / 磁盘
+    fetch('/api/manual/cancel', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({tokens: list}),
+      keepalive: true
+    }).catch(()=>{});
+  }catch(e){}
+  (items || []).forEach(it=>{ if(it) it.token = ''; });
+}
 function closeManualModal(){
+  cancelManualTokens(MANUAL_ITEMS);
   const mask = document.getElementById('manualModalMask');
   if(mask) mask.classList.remove('show');
 }
 function manualResetToInput(){
+  cancelManualTokens(MANUAL_ITEMS);
   MANUAL_ITEMS = []; MANUAL_PARSE_FAILS = []; MANUAL_DONE_OK = false; MANUAL_DONE_TITLE = '';
   const ta = document.getElementById('ml_links'); if(ta) ta.value = '';
   const path = document.getElementById('ml_path'); if(path) path.value = '';
+  const tagsEl = document.getElementById('ml_tags'); if(tagsEl) tagsEl.value = '';
   ['ml_result','ml_done_result','ml_done_banner','ml_parse_result','ml_items'].forEach(id=>{
     const el = document.getElementById(id);
     if(el) el.innerHTML = '';
@@ -2311,6 +2543,8 @@ function manualResetToInput(){
   setTimeout(()=>{ try{ document.getElementById('ml_links').focus(); }catch(e){} }, 60);
 }
 function manualBackToInput(){
+  // 点「上一步 / 返回」没有提交下载：立即释放服务端暂存的种子字节
+  cancelManualTokens(MANUAL_ITEMS);
   const p = document.getElementById('ml_parse_result');
   if(p) p.innerHTML = '';
   setManualStep('input');
@@ -2353,6 +2587,7 @@ async function parseManualLinks(){
       tmdb_id: x.tmdb_id || '',
       tmdb: x.tmdb || null,
       kind: x.kind === 'collection' ? 'collection' : 'movie',
+      season: Number(x.season) || 0,
       size: x.size || 0,
       file_count: x.file_count || 0,
       video_count: x.video_count || 0,
@@ -2402,12 +2637,23 @@ function refreshManualItemMatch(idx){
 }
 function onManualItemTitle(idx, val){
   if(MANUAL_ITEMS[idx]) MANUAL_ITEMS[idx].title = String(val || '');
+  updateManualConfirmExtras();
 }
 function onManualItemTmdb(idx, val){
   const it = MANUAL_ITEMS[idx];
   if(!it) return;
   it.tmdb_id = String(val || '').trim();
   refreshManualItemMatch(idx);
+}
+const ML_SEASON_TAIL_RE = /[\s._\-·:：]*[\(\[【（]?\s*(?:第\s*[0-9一二三四五六七八九十两]+\s*[季部]|Season\s*0?\d{1,2}|S0?\d{1,2}(?![0-9]))\s*[\)\]】）]?\s*$/i;
+function stripSeasonTitle(t){
+  let s = String(t || '').trim();
+  for(let i=0;i<3;i++){
+    const n = s.replace(ML_SEASON_TAIL_RE, '').replace(/^[\s._\-·:：]+|[\s._\-·:：]+$/g, '');
+    if(!n || n === s) break;
+    s = n;
+  }
+  return s || String(t || '').trim();
 }
 function updateManualConfirmExtras(){
   const anyCollection = MANUAL_ITEMS.some(x=>x.kind === 'collection');
@@ -2423,6 +2669,23 @@ function updateManualConfirmExtras(){
       : (anyMovie
         ? '留空使用设置里的「剧场版保存路径」模板；匹配到 TMDB 时自动带上 {tmdb-xxx}'
         : '留空保存到 qBittorrent 的全局保存路径；填了就用指定目录（支持模板变量），自动重命名使用设置里的「重命名模板」');
+  }
+  // 标签默认值提示：合集留空会自动剥掉季号，并复用同系列已有分组
+  const tagsEl = document.getElementById('ml_tags');
+  const tagHint = document.getElementById('ml_tags_hint');
+  const coll = MANUAL_ITEMS.filter(x=>x.kind === 'collection');
+  if(coll.length){
+    const t0 = coll[0];
+    const base = stripSeasonTitle(t0.title || (t0.tmdb && t0.tmdb.name) || '') || String(t0.default_tag || '').trim();
+    if(tagsEl) tagsEl.placeholder = base ? `留空归入「${base}」` : '留空用片名 / 合集名';
+    if(tagHint){
+      const seasons = coll.map(x=>Number(x.season)).filter(n=>Number.isFinite(n)&&n>0);
+      const seTxt = seasons.length ? `当前识别为第 ${seasons[0]} 季，会排在该组对应季的位置并显示「第 ${seasons[0]} 季」徽标。` : '';
+      tagHint.innerHTML = `留空默认用<b>去掉季号后的片名「${esc(base)}」</b>做分组标签；同系列多季（同名）会自动合并到同一组并按季排序。${seTxt}想用别的分组名再手填标签。`;
+    }
+  }else{
+    if(tagsEl) tagsEl.placeholder = '留空用片名';
+    if(tagHint) tagHint.textContent = '电影留空默认用片名做标签。';
   }
 }
 function renderManualConfirm(){
@@ -2442,6 +2705,7 @@ function renderManualConfirm(){
     const kindLabel = it.kind === 'collection' ? '合集 / 剧集' : '电影';
     const chips = [`<span class="ml-chip">${esc(fmtBytes(it.size))}</span>`];
     if(it.video_count) chips.push(`<span class="ml-chip">${it.video_count} 个视频 / 共 ${it.file_count} 个文件</span>`);
+    if(it.season) chips.push(`<span class="ml-chip">第 ${esc(String(it.season))} 季</span>`);
     if(it.refreshed) chips.push('<span class="ml-chip ok">原直链已自动刷新</span>');
     if(it.existed){
       const ex = it.existing || {};
@@ -2578,10 +2842,12 @@ async function submitManualAdd(){
       body: JSON.stringify({
         items,
         save_path: String((document.getElementById('ml_path') || {}).value || '').trim(),
+        tags: String((document.getElementById('ml_tags') || {}).value || '').trim(),
         auto_rename: swOn('ml_rename')
       })
     });
     MANUAL_DONE_OK = !!(r && r.ok);
+    if(r && r.ok) cancelManualTokens(MANUAL_ITEMS);  // 已提交成功，清掉前端 token（服务端成功项也已同步丢弃）
     renderManualDone(r, (r && r.results) || []);
     setManualStep('done');
     if(r && r.ok){
@@ -2696,6 +2962,7 @@ function renderSubs(){
   if(!box) return;
 
   if(!subs.length){
+    box.dataset.subSig = '';
     box.innerHTML = `<div class="sub-empty">
       <p>还没有订阅。<br>点下方按钮添加第一个订阅。</p>
       <button class="primary" onclick="openSubModal(-1)">＋ 添加第一个订阅</button>
@@ -2713,24 +2980,50 @@ function renderSubs(){
   });
 
   if(!rows.length){
+    const sig = 'none|' + SUB_FILTER + '|' + q;
+    if(box.dataset.subSig === sig && box.children.length) return;
+    box.dataset.subSig = sig;
     box.innerHTML = '<p class="muted" style="grid-column:1/-1;padding:24px 0;text-align:center">没有匹配的订阅</p>';
     return;
   }
+
+  // 内容没变就不重建卡片 DOM：避免切回首页/订阅时图片被删掉重新加载，造成「像没缓存」的闪烁
+  const sig = JSON.stringify([SUB_FILTER, q, rows.map(({s})=>{
+    const info = subInfo(s);
+    return [s.title, s.enable !== false, !!s.completed_at, !!s.is_movie,
+            !!s.is_pack, s.pack_total || 0, s.season,
+            s.current_episode || 0, info.poster || '', info.vote || 0];
+  })]);
+  if(box.dataset.subSig === sig && box.children.length) return;
+  box.dataset.subSig = sig;
 
   box.innerHTML = rows.map(({s,i})=>{
     const info = subInfo(s);
     const img = info.poster ? posterUrl(info.poster) : '';
     const cur = s.current_episode || 0;
-    const doneMovie = !!(s.is_movie && s.completed_at && s.enable === false);
+    const isDone = !!s.completed_at;
+    const doneMovie = !!(s.is_movie && isDone);
+    const donePack = !!(!s.is_movie && isDone);
+    const isPack = !!s.is_pack || donePack;
     const season = s.season ? ('第 ' + s.season + ' 季') : (s.is_movie ? '剧场版' : '');
-    const meta = doneMovie ? '电影 · 已推送下载' : [season, cur ? ('E' + cur) : '未开始'].filter(Boolean).join(' · ');
+    let meta;
+    if(doneMovie){
+      meta = '电影 · 已推送下载';
+    }else if(donePack){
+      meta = [season, '合集已完成'].filter(Boolean).join(' · ');
+    }else if(isPack){
+      meta = [season, '整季合集'].filter(Boolean).join(' · ');
+    }else{
+      meta = [season, cur ? ('E' + cur) : '未开始'].filter(Boolean).join(' · ');
+    }
+    const stateTxt = isDone ? '已完结' : (s.enable===false ? '已停用' : '追更中');
     const initial = String(s.title || '?').slice(0,1) || '?';
     return `<div class="sub-card${s.enable===false?' off':''}" data-i="${i}">
       <div class="sc-poster">
         <div class="sc-ph">${esc(initial)}</div>
-        ${img ? `<img src="${esc(img)}" loading="lazy" alt="" onerror="this.remove()">` : ''}
+        ${img ? `<img src="${esc(img)}" data-poster-src="${esc(img)}" alt="" loading="eager" decoding="async">` : ''}
         ${info.vote ? `<span class="sc-vote">★ ${esc(fmtVote(info.vote))}</span>` : ''}
-        <span class="sc-state">${s.enable===false ? (s.completed_at ? '已完结' : '已停用') : '追更中'}</span>
+        <span class="sc-state">${stateTxt}</span>
       </div>
       <div class="sc-body">
         <div class="sc-title" title="${esc(s.title||'')}">${esc(s.title||'未命名')}</div>
@@ -2738,6 +3031,7 @@ function renderSubs(){
       </div>
     </div>`;
   }).join('');
+  queuePosters(box);
 }
 
 function esc(s){
@@ -2792,18 +3086,20 @@ async function delSub(i){
   });
   if(!ok) return;
   subs.splice(i, 1);
-  persistSubs(`已删除「${s.title || '未命名'}」`);
+  persistSubs(`已删除「${s.title || '未命名'}」`, {type:'delete', title:s.title || '未命名'});
 }
 
-async function persistSubs(msg){
+async function persistSubs(msg, event){
   const subs = collectSubs();
+  let runSeq = 0;
   try{
     const r = await api('/api/subscriptions', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({subscriptions: subs, allow_clear: subs.length === 0})
+      body: JSON.stringify({subscriptions: subs, allow_clear: subs.length === 0, event: event || null})
     });
     if(r && r.ok === false){ toast(r.error || '保存失败', 'err'); return false; }
+    if(r && r.run_started && r.run_seq) runSeq = r.run_seq;
   }catch(e){
     toast('保存失败: ' + e.message, 'err');
     return false;
@@ -2820,7 +3116,26 @@ async function persistSubs(msg){
   loadStatus();
   // 订阅增删后，如果预览页开着/加载过，顺手刷新命中状态
   if(PV_LOADED || (location.hash || '') === '#preview') loadPreview();
+  // 新增/修改启用的订阅后后端会立即检查一轮，等它结束再刷新首页「今天的订阅」和下载中
+  if(runSeq) waitForRun(runSeq);
   return true;
+}
+
+async function waitForRun(seq){
+  const deadline = Date.now() + 45000;
+  while(Date.now() < deadline){
+    await new Promise(r=>setTimeout(r, 800));
+    try{
+      const s = await api('/api/run_state');
+      if(s && s.ok && !s.running && (s.run_seq || 0) >= seq){
+        loadHome();
+        loadStatus();
+        const dlPane = document.getElementById('pane-history');
+        if(dlPane && dlPane.classList.contains('active') && typeof loadDownloads === 'function') loadDownloads();
+        return;
+      }
+    }catch(e){ /* 网络抖动继续等 */ }
+  }
 }
 
 async function saveSubs(){ return persistSubs(`已保存 ${collectSubs().length} 个订阅`); }
@@ -2913,9 +3228,25 @@ function focusExclInput(){
 }
 
 // ---------------- 配置
-async function loadConfig(){
-  CONFIG = await api('/api/config');
-  const c = CONFIG;
+async function refreshSubsConfig(){
+  try{
+    const cfg = await api('/api/config');
+    if(cfg && Array.isArray(cfg.subscriptions)){
+      if(!CONFIG) CONFIG = {};
+      CONFIG.subscriptions = cfg.subscriptions;
+      const b = document.getElementById('subBadge');
+      if(b) b.textContent = cfg.subscriptions.filter(s=>s.enable!==false).length + ' 订阅';
+    }
+  }catch(e){ /* 网络抖动时继续用内存里的列表 */ }
+  renderSubs();
+}
+
+async function loadConfig(opt){
+  applyConfig(await api('/api/config', opt));
+}
+
+function applyConfig(c){
+  CONFIG = c;
   document.getElementById('rss_url').value = c.rss_url || '';
   document.getElementById('rss_page_size').value = c.rss_page_size || 100;
   document.getElementById('interval_minutes').value = c.interval_minutes || 15;
@@ -2925,7 +3256,6 @@ async function loadConfig(){
   document.getElementById('qb_path').value = q.save_path || '';
   document.getElementById('qb_apikey').value = q.api_key || '';
   document.getElementById('qb_cat').value = q.category || '';
-  document.getElementById('qb_tags').value = q.tags || '';
   setFinMode(q.on_complete || 'none');
   document.getElementById('fin_hours').value = q.seed_time_hours || 0;
   document.getElementById('fin_ratio').value = q.seed_ratio_limit || 0;
@@ -2970,7 +3300,6 @@ async function saveSettings(btn){
       save_path: document.getElementById('qb_path').value.trim(),
       api_key: document.getElementById('qb_apikey').value.trim(),
       category: document.getElementById('qb_cat').value.trim(),
-      tags: document.getElementById('qb_tags').value.trim(),
       on_complete: FIN_MODE,
       seed_time_hours: parseFloat(document.getElementById('fin_hours').value)||0,
       seed_ratio_limit: parseFloat(document.getElementById('fin_ratio').value)||0,
@@ -3416,7 +3745,13 @@ function renderPvSuggestions(){
   const shown = groups.slice(0, limit);
   const chips = shown.map((g, gi)=>{
     const cnt = g.count > 1 ? `<span class="pv-suggest-cnt">${g.count} 条</span>` : '';
-    const kind = g.is_movie ? '<span class="pv-suggest-kind" title="按电影 / 剧场版处理：TMDB 查 movie">电影</span>' : '';
+    const kinds = [];
+    if(g.is_movie) kinds.push('<span class="pv-suggest-kind" title="按电影 / 剧场版处理：TMDB 查 movie">电影</span>');
+    if(g.is_pack){
+      const pk = g.season ? ('第 ' + esc(String(g.season)) + ' 季 合集') : '合集';
+      kinds.push(`<span class="pv-suggest-kind is-pack" title="整季合集（Season Pack）：下载整个种子后自动逐集改名并整理到 Season 目录">${pk}</span>`);
+    }
+    const kind = kinds.join('');
     return `<span class="pv-suggest-chip">
       <span class="pv-suggest-name" title="${esc(g.title)}">${esc(g.title)}</span>${kind}${cnt}
       <button type="button" class="pv-suggest-add" onclick="openSubFromGroup(${gi})">＋ 订阅</button>
@@ -3430,7 +3765,7 @@ function renderPvSuggestions(){
       <span class="pv-suggest-ico">✨</span>
       <div>
         <div class="pv-suggest-title">发现 ${groups.length} 部未订阅的作品</div>
-        <div class="pv-suggest-desc">看到喜欢的直接点「订阅」，会按标题里的中文名自动填好订阅名和匹配关键词；剧场版 / 电影会自动按 movie 匹配 TMDB${PV_SORT === 'default' ? '' : '，保存后立即生效'}</div>
+        <div class="pv-suggest-desc">看到喜欢的直接点「订阅」，会按标题里的中文名自动填好订阅名和匹配关键词；剧场版 / 电影会自动按 movie 匹配 TMDB，整季合集会自动填好季号并按合集流程下载${PV_SORT === 'default' ? '' : '，保存后立即生效'}</div>
       </div>
     </div>
     <div class="pv-suggest-list">${chips}</div>
@@ -3449,6 +3784,9 @@ function pvCardHtml(it, idx){
   const chips = [];
   if(it.is_movie) chips.push('<span class="pv-chip is-movie" title="剧场版 / 电影：TMDB 按 movie 查询，保存时套用剧场版路径模板">电影</span>');
   const epTxt = pvSortText(it);
+  if(it.is_pack){
+    chips.push(`<span class="pv-chip is-ep" title="整季合集（Season Pack）：下载整个种子后自动逐集改名并整理到 Season 目录">合集</span>`);
+  }
   if(epTxt) chips.push(`<span class="pv-chip is-ep">${esc(epTxt)}</span>`);
   if(it.seeders) chips.push(`<span class="pv-chip"><span class="pv-chip-k">做种</span>${esc(String(it.seeders))}</span>`);
   if(it.size) chips.push(`<span class="pv-chip pv-size">${esc(it.size)}</span>`);
@@ -3472,7 +3810,7 @@ function pvCardHtml(it, idx){
     ? (it.pass ? '通过，可自动下载' : (it.why || '未通过'))
     : (it.pass ? '当前过滤条件下可通过' : (it.why || '当前过滤条件下也会被跳过'));
   const parsed = it.suggest
-    ? `${it.suggest}${it.is_movie ? ' · 电影（TMDB movie）' : (it.season ? ' · 第 ' + it.season + ' 季' : '')}${!it.is_movie && it.episode != null ? ' · 第 ' + it.episode + ' 集' : ''}`
+    ? `${it.suggest}${it.is_movie ? ' · 电影（TMDB movie）' : (it.season ? ' · 第 ' + it.season + ' 季' : '')}${it.is_pack ? ' · 整季合集 · 下载后逐集改名' : (!it.is_movie && it.episode != null ? ' · 第 ' + it.episode + ' 集' : '')}`
     : '—';
 
   return `<article class="pv-card tone-${tone}${expanded ? ' expanded' : ''}" data-pv-idx="${idx}">
@@ -3657,17 +3995,46 @@ function prefillSubModalFromItem(it){
   setv('m_tmdb', '');
   setv('m_path', '');
   setv('m_tags', '');
+  setv('m_soffset', '');
+  setv('m_start', '');
+  SOFF_SUGGEST = null;
+  SOFF_ORIG_SEASON = String(it.season || '');
+  renderOffsetHint('');
   swSet('m_movie', !!it.is_movie);
+  const mask = document.getElementById('subModalMask');
+  if(mask) mask.classList.toggle('pack-mode', !!it.is_pack);
+  const packTip = document.getElementById('m_pack_tip');
+  if(packTip){
+    if(it.is_pack){
+      packTip.innerHTML = '<b>整季合集</b>';
+      packTip.style.display = '';
+      if(mask) mask.dataset.packTotal = it.pack_total ? String(it.pack_total) : '';
+    } else {
+      packTip.style.display = 'none';
+      packTip.innerHTML = '';
+      if(mask) mask.dataset.packTotal = '';
+    }
+  }
   refreshModalTmdbLink();
+  refreshSubPathUi();
   const from = document.getElementById('seFrom');
   if(from){
     from.style.display = '';
     from.innerHTML = `<span class="se-from-tag">来自 RSS 预览</span><span class="se-from-title">${esc(it.title)}</span>
-      <div class="se-from-note">已填入订阅名与匹配关键词${it.is_movie ? '，识别为电影 / 剧场版（TMDB 按 movie 查询）' : ''}${it.season ? '，季数：第 ' + esc(String(it.season)) + ' 季' : ''}${guess ? '' : '（未能自动解析，请手动填写）'}</div>`;
+      <div class="se-from-note">已填入订阅名与匹配关键词${it.is_movie ? '，识别为电影 / 剧场版（TMDB 按 movie 查询）' : ''}${it.is_pack ? '，识别为整季合集：下载整个种子后自动逐集改名并归入 Season 目录' : ''}${it.season ? '，季数：第 ' + esc(String(it.season)) + ' 季' : ''}${guess ? '' : '（未能自动解析，请手动填写）'}</div>`;
   }
   const hh = document.getElementById('m_tmdb_hint');
   if(hh) hh.innerHTML = '';
   if(guess) autoFillTmdbFromPreview(guess, !!it.is_movie);
+  if((parseInt(it.season, 10) || 0) >= 2 && !it.is_movie && !it.is_pack){
+    // 等 TMDB 自动匹配把 ID 填上后再识别偏移
+    setTimeout(()=>{
+      const mm = document.getElementById('subModalMask');
+      const se = document.getElementById('m_season');
+      if(mm && mm.classList.contains('show') && MODAL_IDX === -1 && se &&
+         String(se.value) === String(it.season || '')) detectSeasonOffset(true);
+    }, 1200);
+  }
 }
 async function autoFillTmdbFromPreview(title, preferMovie){
   const seq = ++_pvTmdbSeq;
@@ -3695,6 +4062,7 @@ async function autoFillTmdbFromPreview(title, preferMovie){
       const isMv = item.kind === 'movie';
       swSet('m_movie', isMv);
       refreshModalTmdbLink();
+      refreshSubPathUi();
       hh.innerHTML = '<span class="muted">→ 已匹配 ' + esc(item.name) +
         (item.year ? esc(' (' + item.year + ')') : '') + ' · ' + (isMv ? '电影' : '剧集') +
         '，可点「核对」确认</span>';
@@ -4047,6 +4415,8 @@ function uiConfirmClose(ok){
 
 document.addEventListener('keydown', e=>{
   if(e.key === 'Escape'){
+    const dm = document.getElementById('dlDelMask');
+    if(dm && dm.classList.contains('show')){ dlDelClose(null); return; }
     const m = document.getElementById('confirmMask');
     if(m && m.classList.contains('show')){ uiConfirmClose(false); return; }
     const mm = document.getElementById('manualModalMask');
@@ -4093,13 +4463,19 @@ let DL_SORT = 'name';
 let DL_ORDER = 'asc';
 let DL_ERROR = '';
 let DL_TIMER = null;
-let DL_LAST_KEYS = null;
 
 const DL_STATE_LABELS = {
   forcedDL:'强制下载', downloading:'下载中', forcedMetaDL:'获取元数据', metaDL:'元数据',
   stalledDL:'下载停滞', queuedDL:'等待下载', checkingDL:'校验中', allocating:'分配空间',
+  pausedDL:'已暂停', stoppedDL:'已暂停',
   moving:'移动中', forcedUP:'强制上传', uploading:'做种上传', stalledUP:'做种中',
-  queuedUP:'等待做种', checkingUP:'校验做种', stoppedUP:'已完成'
+  queuedUP:'等待做种', checkingUP:'校验做种', pausedUP:'已完成', stoppedUP:'已完成'
+};
+// 已完成：下载到 100% 之后的所有状态（做种中 / 等待做种 / 做种暂停 / 已停止 / 移动文件），
+// 只有真正还在下载（含排队、校验、暂停、元数据）的任务留在「下载中」。
+const DL_DONE_STATES = {
+  uploading:1, forcedUP:1, stalledUP:1, queuedUP:1, checkingUP:1,
+  pausedUP:1, stoppedUP:1, moving:1
 };
 const DL_ICO_SORT_UP = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg>';
 const DL_ICO_SORT_DOWN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m6 13 6 6 6-6"/></svg>';
@@ -4107,9 +4483,20 @@ const DL_ICO_EMPTY_DL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentCol
 const DL_ICO_EMPTY_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.8 2.8L16 9.5"/></svg>';
 const DL_ICO_EMPTY_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.8 19h18.4L12 3Z"/><path d="M12 9.5v4.5"/><path d="M12 17h.01"/></svg>';
 
-function dlIsDone(it){ return it && it.state === 'stoppedUP'; }
+const DL_ICO_GROUP = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
+const DL_ICO_PAUSE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v14"/><path d="M15 5v14"/></svg>';
+const DL_ICO_PLAY = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M8 5.5v13l10.5-6.5L8 5.5Z"/></svg>';
+const DL_ICO_TRASH = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l.8 12.5h9.4L17.5 7"/></svg>';
+// 作品分组默认收起；每季单集块默认展开，只记录用户主动折叠的单集块
+let DL_OPEN_GROUPS = new Set();
+let DL_CLOSED_EPS = new Set();
+let DL_GROUP_KEYS = [];
+let DL_EP_KEYS = [];
+let DL_LIST_SIG = '';
+
+function dlIsDone(it){ return !!(it && DL_DONE_STATES[it.state]); }
 function dlTone(state){
-  if(['uploading','forcedUP','stalledUP','stoppedUP'].indexOf(state) >= 0) return 'success';
+  if(['uploading','forcedUP','stalledUP','pausedUP','stoppedUP'].indexOf(state) >= 0) return 'success';
   if(['stalledDL','queuedDL','queuedUP','checkingDL','checkingUP','allocating','moving'].indexOf(state) >= 0) return 'warning';
   return 'primary';
 }
@@ -4150,50 +4537,229 @@ function dlUpdateSortUi(){
     ob.setAttribute('aria-label', ob.title);
   }
 }
-function dlCardHtml(it){
+// 去掉名称里的季/集标记，展示标题只留片名，季号和集号统一交给徽标
+function dlCleanTitle(name){
+  const raw = String(name || '').trim();
+  if(!raw) return '';
+  const t = raw
+    .replace(/[\s._\-·]*S\d{1,2}E\d{1,4}(?![0-9])/gi, ' ')
+    .replace(/[\s._\-·]*(?:第\s*[0-9一二三四五六七八九十百两]+\s*[季部]|Season\s*\d{1,2}|(?:^|[^A-Za-z0-9])S\d{1,2}(?![0-9])|第\s*\d+\s*[集话話回]|(?:^|[^A-Za-z0-9])EP?\s*\d{1,4}(?![0-9]))/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s._\-·]+|[\s._\-·]+$/g, '')
+    .trim();
+  return t || raw;
+}
+function dlDisplayName(it){
+  const raw = String((it && (it.manual_title || it.name)) || '').trim();
+  return (it && it.manual_title) ? raw : dlCleanTitle(raw);
+}
+function dlCardHtml(it, hideTags, opts){
+  opts = opts || {};
+  const done = !!opts.done;
   const pct = dlPct(it.progress), tone = dlTone(it.state);
   const tags = Array.isArray(it.tagList) ? it.tagList : [];
-  return `<article class="dl-card tone-${tone}">
+  const nameOverride = String(opts.nameOverride || '').trim();
+  const pname = nameOverride || dlDisplayName(it);
+  const orig = String(it.name || '');
+  const showOrig = !!(it.manual_title && orig && orig !== it.manual_title);
+  const kindBadge = it.is_collection ? '合集' : (it.manual_kind === 'movie' ? '电影' : '');
+  const season = Number(it.season);
+  const pnameHasSeason = /第\s*[0-9一二三四五六七八九十百两]+\s*[季部]|Season\s*\d|S\d{1,2}/i.test(pname);
+  const seasonChip = (Number.isFinite(season) && season > 0 && !pnameHasSeason && !opts.hideSeason
+      && (it.manual_title || season > 1))
+    ? `<span class="dl-season-chip">第${season}季</span>` : '';
+  const episode = Number(it.episode);
+  const epChip = (!nameOverride && !it.manual_title && Number.isFinite(episode) && episode > 0)
+    ? `<span class="dl-ep-chip">第${episode}集</span>` : '';
+  const tip = nameOverride
+    ? (orig || pname)
+    : ((orig && orig !== pname) ? `${pname} · 原名：${orig}` : pname);
+  const doneBytes = Number(it.completed) > 0 ? it.completed : it.size;
+  const sizeHtml = done
+    ? `<span>${dlFormatSize(doneBytes)}</span>`
+    : `<span>${dlFormatSize(it.completed)}</span><span class="dl-size-sep">/</span><span>${dlFormatSize(it.size)}</span>`;
+  const hashJs = String(it.hash || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+  const paused = ['pausedDL','stoppedDL'].indexOf(String(it.state || '')) >= 0;
+  const actionsHtml = done
+    ? `<button type="button" class="dl-act-btn is-danger" onclick="dlAskDelete('${hashJs}')" title="删除任务或记录" aria-label="删除任务">${DL_ICO_TRASH}</button>`
+    : `<button type="button" class="dl-act-btn" onclick="dlTogglePause('${hashJs}', ${paused ? 'false' : 'true'})" title="${paused ? '继续下载' : '暂停下载'}" aria-label="${paused ? '继续下载' : '暂停下载'}">${paused ? DL_ICO_PLAY : DL_ICO_PAUSE}</button>
+       <button type="button" class="dl-act-btn is-danger" onclick="dlAskDelete('${hashJs}')" title="删除下载任务" aria-label="删除任务">${DL_ICO_TRASH}</button>`;
+  return `<article class="dl-card tone-${tone}${done ? ' is-done' : ''}${opts.row ? ' is-row' : ''}">
     <div class="dl-card-head">
-      <h4 class="dl-name" title="${esc(it.name)}">${esc(it.name)}</h4>
+      <div class="dl-head-main">
+        <div class="dl-name-line">${seasonChip}<h4 class="dl-name" title="${esc(tip)}">${esc(pname)}</h4>${epChip}${kindBadge ? `<span class="dl-kind-badge">${kindBadge}</span>` : ''}</div>
+        ${showOrig ? `<div class="dl-origin" title="${esc(orig)}">原名：${esc(orig)}</div>` : ''}
+      </div>
       <span class="dl-state-pill tone-${tone}"><span class="dl-state-dot"></span><span class="dl-state-label">${esc(dlStateLabel(it.state))}</span></span>
     </div>
-    <div class="dl-progress-row">
+    ${done ? '' : `<div class="dl-progress-row">
       <div class="dl-progress-track" aria-hidden="true"><span class="dl-progress-fill tone-${tone}" style="width:${pct}%"></span></div>
       <span class="dl-progress-val">${pct}%</span>
-    </div>
+    </div>`}
     <div class="dl-card-foot">
-      <div class="dl-tags">${tags.map(t=>`<span class="dl-tag-chip">${esc(t)}</span>`).join('')}</div>
-      <div class="dl-size-info"><span>${dlFormatSize(it.completed)}</span><span class="dl-size-sep">/</span><span>${dlFormatSize(it.size)}</span></div>
+      ${hideTags ? '' : `<div class="dl-tags">${tags.map(t=>`<span class="dl-tag-chip">${esc(t)}</span>`).join('')}</div>`}
+      <div class="dl-card-side">
+        <div class="dl-size-info">${sizeHtml}</div>
+        <div class="dl-card-actions">${actionsHtml}</div>
+      </div>
     </div>
   </article>`;
 }
-function dlFillCard(el, it){
-  if(!el) return;
-  const pct = dlPct(it.progress), tone = dlTone(it.state);
-  el.className = 'dl-card tone-' + tone;
-  const nameEl = el.querySelector('.dl-name');
-  if(nameEl){ nameEl.textContent = it.name || ''; nameEl.title = it.name || ''; }
-  const pill = el.querySelector('.dl-state-pill');
-  if(pill){
-    pill.className = 'dl-state-pill tone-' + tone;
-    const lab = pill.querySelector('.dl-state-label');
-    if(lab) lab.textContent = dlStateLabel(it.state);
+function dlEpBlockHtml(block, tab, cardOpts, epIdx){
+  const items = block.items || [];
+  const tones = new Set(items.map(it=>dlTone(it.state)));
+  const tone = tones.size === 1 ? Array.from(tones)[0] : 'primary';
+  const showHead = block.season > 0;
+  const closed = DL_CLOSED_EPS.has(DL_EP_KEYS[epIdx]);
+  const caret = showHead ? `<span class="dl-group-caret dl-ep-caret">${DL_ICO_GROUP}</span>` : '';
+  const countHtml = `<span class="dl-ep-block-count">${items.length} 集</span>`;
+  // 季标题带上作品名（如「第5季 镇魂街」），下面每集只显示第N集，避免重复
+  const nameIt = showHead ? items.find(it=>String(dlDisplayName(it) || '').trim()) : null;
+  const blockName = nameIt ? dlDisplayName(nameIt) : '';
+  const head = showHead
+    ? `<button type="button" class="dl-ep-block-head" onclick="toggleDlEpBlock(${epIdx})" aria-expanded="${closed ? 'false' : 'true'}"><span class="dl-season-chip">第${block.season}季</span>${blockName ? `<span class="dl-ep-block-name" title="${esc(blockName)}">${esc(blockName)}</span>` : ''}${countHtml}${caret}</button>`
+    : '';
+  const rows = closed ? ''
+    : items.map(it=>{
+        const ep = Number(it.episode);
+        const rowOpts = Object.assign({}, cardOpts, {row: true, hideSeason: showHead});
+        if(showHead && blockName && Number.isFinite(ep) && ep > 0) rowOpts.nameOverride = `第${ep}集`;
+        return dlCardHtml(it, true, rowOpts);
+      }).join('');
+  return `<section class="dl-ep-block tone-${tone}${closed ? ' is-collapsed' : ''}">${head}${rows}</section>`;
+}
+function dlGroupKey(it){
+  const tags = Array.isArray(it.tagList) ? it.tagList : [];
+  return String(tags[0] || '').trim() || String((it && it.group_tag) || '').trim() || '未分类';
+}
+function dlGroupItems(items){
+  if(DL_SORT === 'progress'){
+    const arr = items.slice().sort((a,b)=>(Number(b.progress)||0) - (Number(a.progress)||0));
+    return DL_ORDER === 'desc' ? arr.reverse() : arr;
   }
-  const fill = el.querySelector('.dl-progress-fill');
-  if(fill){ fill.className = 'dl-progress-fill tone-' + tone; fill.style.width = pct + '%'; }
-  const val = el.querySelector('.dl-progress-val');
-  if(val) val.textContent = pct + '%';
-  const tagsEl = el.querySelector('.dl-tags');
-  if(tagsEl){
-    const tags = Array.isArray(it.tagList) ? it.tagList : [];
-    tagsEl.innerHTML = tags.map(t=>`<span class="dl-tag-chip">${esc(t)}</span>`).join('');
-  }
-  const sizes = el.querySelectorAll('.dl-size-info span');
-  if(sizes && sizes.length >= 3){
-    sizes[0].textContent = dlFormatSize(it.completed);
-    sizes[2].textContent = dlFormatSize(it.size);
-  }
+  const seasonVal = it=>{
+    const n = Number(it.season);
+    return (Number.isFinite(n) && n > 0) ? n : 999;
+  };
+  // 同一部动漫的多季合集按季号升序；订阅单集按季号、集号升序
+  const manual = items.filter(x=>x.manual_title).sort((a,b)=>{
+    const sa = seasonVal(a), sb = seasonVal(b);
+    if(sa !== sb) return sa - sb;
+    return String(dlDisplayName(a)).localeCompare(String(dlDisplayName(b)), 'zh-Hans-CN');
+  });
+  const rest = items.filter(x=>!x.manual_title).sort((a,b)=>{
+    const sa = seasonVal(a), sb = seasonVal(b);
+    if(sa !== sb) return sa - sb;
+    const ea = Number(a.episode), eb = Number(b.episode);
+    const va = (Number.isFinite(ea) && ea > 0) ? ea : 999999;
+    const vb = (Number.isFinite(eb) && eb > 0) ? eb : 999999;
+    if(va !== vb) return va - vb;
+    return String(a.name||'').localeCompare(String(b.name||''), 'zh-Hans-CN');
+  });
+  const out = manual.concat(rest);
+  return DL_ORDER === 'desc' ? out.reverse() : out;
+}
+function dlGroupProgressPct(items){
+  let tot = 0, done = 0;
+  items.forEach(it=>{
+    const size = Number(it.size) || 0;
+    if(size > 0){
+      tot += size;
+      done += Math.max(0, Math.min(size, Number(it.completed) || 0));
+    } else {
+      tot += 1;
+      done += dlPct(it.progress) / 100;
+    }
+  });
+  if(tot <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round(done / tot * 100)));
+}
+function dlRenderGroups(list, items, tab){
+  const map = new Map();
+  items.forEach(it=>{
+    const k = dlGroupKey(it);
+    if(!map.has(k)) map.set(k, []);
+    map.get(k).push(it);
+  });
+  let groups = [];
+  map.forEach((arr, key)=>{
+    const allColl = arr.every(x=>x.is_collection);
+    groups.push({
+      key,
+      items: dlGroupItems(arr),
+      size: arr.reduce((s,x)=>s + (Number(x.size) || 0), 0),
+      // 只有整组都是合集时才在组头标「合集」，混合组由卡片自己标
+      collCount: allColl ? arr.length : 0,
+      allColl,
+      pct: dlGroupProgressPct(arr)
+    });
+  });
+  groups.sort((a,b)=>String(a.key).localeCompare(String(b.key), 'zh-Hans-CN'));
+  if(DL_ORDER === 'desc') groups.reverse();
+  // 「未分类」始终放最后，正序倒序都一样
+  groups.sort((a,b)=>(a.key === '未分类' ? 1 : 0) - (b.key === '未分类' ? 1 : 0));
+  DL_GROUP_KEYS = groups.map(g=>g.key);
+  const sig = JSON.stringify([
+    tab, DL_SORT, DL_ORDER,
+    Array.from(DL_CLOSED_EPS).sort(),
+    groups.map(g=>[g.key, DL_OPEN_GROUPS.has(tab + '|' + g.key) ? 1 : 0,
+      g.items.map(it=>[dlKey(it), it.state, dlPct(it.progress), it.size, it.completed,
+        it.is_collection, it.manual_kind, it.manual_title, it.season, it.episode, it.name, it.tagList, it.group_tag])])
+  ]);
+  if(sig === DL_LIST_SIG) return;
+  DL_LIST_SIG = sig;
+  DL_EP_KEYS = [];
+  list.innerHTML = groups.map((g, gi)=>{
+    const open = DL_OPEN_GROUPS.has(tab + '|' + g.key);
+    const countHtml = `<span class="dl-group-count">${g.items.length} 个任务</span>`;
+    const meta = tab === 'downloading'
+      ? `<span class="dl-group-pct">${g.pct}%</span>${countHtml}`
+      : `${countHtml}<span class="dl-group-size">${dlFormatSize(g.size)}</span>`;
+    let body = '';
+    if(open){
+      const cardOpts = {done: tab === 'completed'};
+      // 组内合集/电影保持独立卡片；单集按季合并为连续块（左侧色条贯穿整季，集间细分隔线）
+      g.items.filter(it=>it.manual_title).forEach(it=>{ body += dlCardHtml(it, true, cardOpts); });
+      const eps = g.items.filter(it=>!it.manual_title);
+      const blocks = [];
+      eps.forEach(it=>{
+        const s = Number(it.season);
+        const season = (Number.isFinite(s) && s > 0) ? s : 0;
+        const last = blocks[blocks.length - 1];
+        if(last && last.season === season) last.items.push(it);
+        else blocks.push({season, items:[it]});
+      });
+      blocks.forEach(b=>{
+        const epIdx = DL_EP_KEYS.length;
+        DL_EP_KEYS.push(tab + '|' + g.key + '|' + b.season);
+        body += dlEpBlockHtml(b, tab, cardOpts, epIdx);
+      });
+    }
+    return `<section class="dl-group${open ? ' is-open' : ''}">
+      <button type="button" class="dl-group-head" onclick="toggleDlGroup(${gi})" aria-expanded="${open ? 'true' : 'false'}">
+        <span class="dl-group-caret">${DL_ICO_GROUP}</span>
+        <span class="dl-group-name" title="${esc(g.key)}">${esc(g.key)}</span>
+        <span class="dl-group-meta">${meta}</span>
+        ${tab === 'downloading' ? `<span class="dl-group-progress" aria-hidden="true"><i style="width:${g.pct}%"></i></span>` : ''}
+      </button>
+      <div class="dl-group-body">${body}</div>
+    </section>`;
+  }).join('');
+}
+function toggleDlGroup(gi){
+  const name = DL_GROUP_KEYS[gi];
+  if(name == null) return;
+  const key = DL_TAB + '|' + name;
+  if(DL_OPEN_GROUPS.has(key)) DL_OPEN_GROUPS.delete(key);
+  else DL_OPEN_GROUPS.add(key);
+  dlRender();
+}
+function toggleDlEpBlock(idx){
+  const key = DL_EP_KEYS[idx];
+  if(key == null) return;
+  if(DL_CLOSED_EPS.has(key)) DL_CLOSED_EPS.delete(key);
+  else DL_CLOSED_EPS.add(key);
+  dlRender();
 }
 function dlRender(){
   const total = DL_ITEMS.length;
@@ -4211,11 +4777,12 @@ function dlRender(){
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
 
-  const want = dlSortList(DL_TAB === 'completed' ? doneItems : downItems);
+  const sourceItems = DL_TAB === 'completed' ? doneItems : downItems;
+  const want = dlSortList(sourceItems);
   const wrap = document.getElementById('dlEmptyWrap');
   const list = document.getElementById('dlList');
   if(!want.length){
-    DL_LAST_KEYS = null;
+    DL_LIST_SIG = '';
     if(list){ list.style.display = 'none'; list.innerHTML = ''; }
     if(wrap){
       wrap.style.display = 'flex';
@@ -4238,15 +4805,7 @@ function dlRender(){
   if(wrap) wrap.style.display = 'none';
   if(!list) return;
   list.style.display = 'flex';
-  const keys = want.map(dlKey);
-  const same = DL_LAST_KEYS && DL_LAST_KEYS.length === keys.length &&
-    DL_LAST_KEYS.every((k,i)=>k === keys[i]);
-  if(same){
-    want.forEach((it,i)=> dlFillCard(list.children[i], it));
-  } else {
-    list.innerHTML = want.map(dlCardHtml).join('');
-    DL_LAST_KEYS = keys;
-  }
+  dlRenderGroups(list, sourceItems, DL_TAB);
 }
 async function loadDownloads(){
   try{
@@ -4263,6 +4822,76 @@ async function loadDownloads(){
     DL_ITEMS = [];
   }
   dlRender();
+}
+// ---- 单个下载任务操作：暂停 / 继续 / 删除
+let _dlDelResolve = null;
+function dlTogglePause(hash, pause){
+  const it = DL_ITEMS.find(x=>dlKey(x) === hash);
+  if(!it) return;
+  const prevState = it.state;
+  // 先乐观更新按钮，避免连点；失败时回退
+  it.state = pause ? 'pausedDL' : 'downloading';
+  dlRender();
+  api('/api/torrents/action', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({hash, action: pause ? 'pause' : 'resume'})
+  }).then(r=>{
+    if(r && r.ok){ toast(r.msg || (pause ? '已暂停下载' : '已继续下载'), 'ok'); }
+    else { it.state = prevState; dlRender(); toast((r && r.msg) || '操作失败', 'err'); }
+  }).catch(e=>{
+    it.state = prevState; dlRender();
+    toast('操作失败: ' + (e && e.message ? e.message : '网络错误'), 'err');
+  });
+  setTimeout(()=>{ if(DL_TIMER) loadDownloads(); }, 500);
+}
+function dlDeleteDialog(done, name){
+  return new Promise(resolve=>{
+    _dlDelResolve = resolve;
+    const title = document.getElementById('dlDelTitle');
+    const msg = document.getElementById('dlDelMsg');
+    const soft = document.getElementById('dlDelSoft');
+    const hard = document.getElementById('dlDelHard');
+    if(title) title.textContent = done ? '删除已完成任务' : '删除下载任务';
+    if(msg) msg.innerHTML = `${done
+        ? '仅删记录：移除 qBittorrent 任务和 mtrss 下载记录，<b>磁盘文件保留</b>；<br>删除文件：同时删除已下载的文件。'
+        : '将删除 qBittorrent 任务、<b>已下载的文件</b>，并清理 mtrss 下载记录。'}
+      <span class="dl-del-tip">删除后会自动清理去重记录并恢复订阅（如已完结），以后想重下可以重新下载回来。</span>
+      <span class="dl-del-name">${esc(name || '')}</span>`;
+    if(soft){
+      soft.style.display = done ? '' : 'none';
+      soft.textContent = '仅删记录';
+    }
+    if(hard) hard.textContent = done ? '删除记录和文件' : '删除任务和文件';
+    const mask = document.getElementById('dlDelMask');
+    if(mask) mask.classList.add('show');
+  });
+}
+function dlDelClose(choice){
+  const mask = document.getElementById('dlDelMask');
+  if(mask) mask.classList.remove('show');
+  const r = _dlDelResolve;
+  _dlDelResolve = null;
+  if(r) r(choice || null);
+}
+async function dlAskDelete(hash){
+  const it = DL_ITEMS.find(x=>dlKey(x) === hash);
+  const done = DL_TAB === 'completed';
+  const choice = await dlDeleteDialog(done, it ? (dlDisplayName(it) || it.name) : '');
+  if(!choice) return;
+  // 下载中的任务固定删除任务 + 已下载文件 + 记录；已完成才区分仅删记录 / 连文件一起删
+  const deleteFiles = done ? choice === 'hard' : true;
+  try{
+    const r = await api('/api/torrents/action', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({hash, action: 'delete', deleteFiles})
+    });
+    if(!r || !r.ok) throw new Error((r && r.msg) || '删除失败');
+    toast(r.msg || '已删除', 'ok');
+    await loadDownloads();
+    if(typeof refreshSubsConfig === 'function') refreshSubsConfig();
+  }catch(e){
+    toast('删除失败: ' + (e && e.message ? e.message : '网络错误'), 'err');
+  }
 }
 function startDlPolling(){
   if(DL_TIMER) return;
@@ -4348,16 +4977,67 @@ function posterUrl(p){
   return '/api/img?p=' + encodeURIComponent(path);
 }
 
+// 海报加载：渲染后立即发起，不再一张一张等 120ms。
+// 命中浏览器/服务端缓存时并发请求也能瞬间返回；缓存全空时由后端串行回源，最多 6 张并发不压垮代理。
+let POSTER_Q = [];
+let POSTER_ACTIVE = 0;
+const POSTER_MAX = 6;
+function queuePosters(root){
+  if(!root) return;
+  root.querySelectorAll('img[data-poster-src]').forEach(img=>{
+    if(img.dataset.posterQueued) return;
+    img.dataset.posterQueued = '1';
+    POSTER_Q.push(img);
+  });
+  pumpPosters();
+}
+function pumpPosters(){
+  while(POSTER_ACTIVE < POSTER_MAX && POSTER_Q.length){
+    const img = POSTER_Q.shift();
+    if(!img || !img.isConnected) continue;
+    startPoster(img);
+  }
+}
+function startPoster(img){
+  POSTER_ACTIVE++;
+  const src = img.dataset.posterSrc || '';
+  let tries = 0, done = false;
+  const finish = ()=>{
+    if(done) return;
+    done = true;
+    POSTER_ACTIVE = Math.max(0, POSTER_ACTIVE - 1);
+    setTimeout(pumpPosters, 0);
+  };
+  img.onload = finish;
+  img.onerror = ()=>{
+    if(++tries <= 2 && img.isConnected){
+      setTimeout(()=>{
+        if(img.isConnected) img.src = src + (src.indexOf('?') >= 0 ? '&' : '?') + 'retry=' + tries;
+      }, 800 * tries);
+      return;
+    }
+    img.remove();
+    finish();
+  };
+  // 模板里已带 src（浏览器解析到就能开始取）；只有还没设置时才补上
+  if(!img.getAttribute('src')) img.src = src;
+  if(img.complete && img.naturalWidth > 0){ setTimeout(finish, 0); }
+}
+
 function homeSubCard(s){
   const img = posterUrl(s.poster);
-  const doneMovie = !!(s.is_movie && s.completed_at && s.enable === false);
+  const isDone = !!s.completed_at;
+  const doneMovie = !!(s.is_movie && isDone);
+  const donePack = !!(!s.is_movie && isDone);
   const season = s.season ? ('第 ' + s.season + ' 季') : (s.is_movie ? '剧场版' : '');
-  const ep = doneMovie ? '已推送' : (s.current_episode ? ('E' + s.current_episode) : '未开始');
+  const ep = doneMovie ? '已推送'
+    : (donePack ? '合集已完成'
+      : (s.current_episode ? ('E' + s.current_episode) : (s.is_pack ? '整季合集' : '未开始')));
   const sub = [season, ep].filter(Boolean).join(' · ');
   const initial = (s.title || '?').slice(0, 1);
   return `<div class="pcard" data-title="${esc(s.title)}" title="${esc(s.title)}">
-    ${img ? `<img src="${esc(img)}" loading="lazy" alt="${esc(s.title)}"
-        onerror="this.style.display='none'">` : `<div class="pcard-ph">${esc(initial)}</div>`}
+    <div class="pcard-ph">${esc(initial)}</div>
+    ${img ? `<img src="${esc(img)}" data-poster-src="${esc(img)}" alt="${esc(s.title)}" loading="eager" decoding="async">` : ''}
     ${s.vote ? `<span class="pcard-vote">★ ${esc(fmtVote(s.vote))}</span>` : ''}
     <div class="pcard-body">
       <div class="pcard-title">${esc(s.title)}</div>
@@ -4380,9 +5060,20 @@ async function loadHome(){
 
     // 订阅卡片要海报和评分，顺手把 /api/home 的卡片信息缓下来
     HOME_CARDS = {};
+    const subByTitle = {};
+    ((CONFIG && CONFIG.subscriptions) || []).forEach(s=>{ if(s && s.title) subByTitle[s.title] = s; });
     (r.subs || []).forEach(c=>{
       if(c.title) HOME_CARDS['title:' + c.title] = c;
       if(c.tmdb_id) HOME_CARDS['id:' + String(c.tmdb_id)] = c;
+      // 合集下载完成后后端会写入 completed_at / enable / is_pack，同步到订阅列表，
+      // 这样停留在首页时也能及时显示「已完结」
+      const s = c.title ? subByTitle[c.title] : null;
+      if(s){
+        s.enable = c.enable;
+        s.completed_at = c.completed_at || null;
+        s.is_pack = !!c.is_pack;
+        if(c.pack_total) s.pack_total = c.pack_total;
+      }
     });
     renderSubs();
 
@@ -4394,14 +5085,21 @@ async function loadHome(){
     const grid = document.getElementById('homePosters');
     if(!grid) return;
     const list = r.today_subs || [];
+    const gsig = list.length ? JSON.stringify(list.map(c=>[
+      c.title, c.poster || '', c.season, c.current_episode || 0, c.vote || 0,
+      !!c.is_movie, c.enable !== false, c.completed_at || 0, !!c.is_pack, c.pack_total || 0
+    ])) : 'empty';
+    if(grid.dataset.homeSig === gsig && grid.children.length) return;
+    grid.dataset.homeSig = gsig;
     if(!list.length){
       grid.innerHTML = '<p class="muted">今天还没有更新。</p>';
       return;
     }
     grid.innerHTML = list.map(homeSubCard).join('');
+    queuePosters(grid);
   }catch(e){
     const grid = document.getElementById('homePosters');
-    if(grid) grid.innerHTML = `<p class="muted">加载失败: ${esc(e.message)}</p>`;
+    if(grid){ grid.dataset.homeSig = ''; grid.innerHTML = `<p class="muted">加载失败: ${esc(e.message)}</p>`; }
   }
 }
 
@@ -4418,6 +5116,92 @@ function swSet(id, on){
   if(el) el.classList.toggle('on', !!on);
 }
 
+// ---------------- 集数偏移自动识别（第 N 季 ↔ 发布组绝对集号 S01Eyyy）
+let SOFF_SUGGEST = null;
+let SOFF_ORIG_SEASON = '';
+
+function soffDefaultHint(){
+  return '发布组把「第4季第24集」也标成「S01E189」时用：填前几季总集数（如 165），两种写法会自动算成同一集。点「自动识别」可从近期 RSS 和 TMDB 推算。';
+}
+function renderOffsetHint(html){
+  const h = document.getElementById('m_soffset_hint');
+  if(h) h.innerHTML = html || soffDefaultHint();
+}
+function soffEvidence(c, r){
+  const bits = [];
+  const p = (c.pairs || [])[0];
+  const pad = (n)=> String(n).padStart(2, '0');
+  if(p){
+    bits.push('RSS 里 S' + pad(p.sub_season) + 'E' + pad(p.sub_ep) + ' 与 S' + pad(p.other_season) + 'E' + pad(p.other_ep) +
+      ' 同集' + (c.votes > 1 ? '（' + c.votes + ' 组一致）' : ''));
+  }
+  if(c.tmdb_match){
+    const prev = Math.max(0, (parseInt(r && r.season, 10) || 0) - 1);
+    bits.push('TMDB 前 ' + prev + ' 季合计 ' + c.offset + ' 集');
+  }
+  return bits.join('，');
+}
+function soffApply(v){
+  const el = document.getElementById('m_soffset');
+  if(el) el.value = v;
+  SOFF_SUGGEST = null;
+  renderOffsetHint('已填入偏移 <b>' + esc(v) + '</b>：绝对集号减去 ' + esc(v) + ' 就是本季集号，保存后生效。');
+  toast('已填入集数偏移 ' + v + '，点保存生效', 'ok');
+}
+async function detectSeasonOffset(silent){
+  const val = (id)=> String((document.getElementById(id) || {}).value || '').trim();
+  const title = val('m_title');
+  const season = parseInt(val('m_season'), 10);
+  if(swOn('m_movie')){
+    if(!silent) toast('电影 / 剧场版不需要季号和集数偏移', 'err');
+    return;
+  }
+  if(!title){ if(!silent) toast('先填订阅名称', 'err'); return; }
+  if(!season || season < 2){
+    if(!silent) toast('第 1 季或未填季号不需要集数偏移', 'err');
+    return;
+  }
+  SOFF_SUGGEST = null;
+  const btn = document.getElementById('m_soffset_btn');
+  if(btn) btn.disabled = true;
+  renderOffsetHint('正在识别集数偏移…对照近期 RSS 标题并核对 TMDB 各季集数');
+  try{
+    const payload = {
+      title,
+      season,
+      tmdb_id: val('m_tmdb'),
+      match: val('m_match').split('|').map(x=>x.trim()).filter(Boolean),
+      exclude: val('m_exclude').split('|').map(x=>x.trim()).filter(Boolean),
+      is_movie: swOn('m_movie'),
+    };
+    const r = await api('/api/subscriptions/detect_offset', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    if(!r || r.ok === false){ renderOffsetHint('识别失败：' + esc((r && r.error) || '未知错误')); return; }
+    const best = r.best;
+    if(!best){
+      renderOffsetHint('暂时没识别出偏移：近期 RSS 里没有同时出现两种集号' +
+        (r.tmdb ? '' : '，TMDB 也没拿到各季集数') + '。可稍后再试，或手动填前几季总集数。');
+      return;
+    }
+    const cur = val('m_soffset');
+    const conf = ({high:'高', medium:'中', low:'低'})[best.confidence] || '中';
+    let msg = '检测到偏移 <b>' + esc(best.offset) + '</b>（可信度' + conf + '）：' + esc(soffEvidence(best, r)) + ' ';
+    if(String(cur) === String(best.offset)){
+      msg += '<span class="muted">· 当前已填</span>';
+    } else {
+      SOFF_SUGGEST = best;
+      msg += '<a href="#" onclick="soffApply(' + Number(best.offset) + ');return false">应用 ' + esc(best.offset) + '</a>';
+    }
+    renderOffsetHint(msg);
+  }catch(e){
+    renderOffsetHint('识别失败：' + esc((e && e.message) || e));
+  }finally{
+    if(btn) btn.disabled = false;
+  }
+}
+
 function openSubByTitle(title){
   const subs = (CONFIG && CONFIG.subscriptions) || [];
   const idx = subs.findIndex(s => (s.title || '') === title);
@@ -4431,7 +5215,23 @@ function openSubModal(idx){
   _pvTmdbSeq++;
   const fromEl = document.getElementById('seFrom');
   if(fromEl){ fromEl.style.display = 'none'; fromEl.innerHTML = ''; }
+  const packMask0 = document.getElementById('subModalMask');
+  if(packMask0) packMask0.classList.remove('pack-mode');
+  const packTip0 = document.getElementById('m_pack_tip');
+  if(packTip0){ packTip0.style.display = 'none'; packTip0.innerHTML = ''; }
+  if(packMask0) packMask0.dataset.packTotal = '';
   const d = isNew ? {} : subs[idx];
+  // 编辑已有合集订阅时恢复合集模式，避免保存时把 is_pack / pack_total 清掉
+  if(!isNew && d.is_pack && !d.is_movie){
+    if(packMask0){
+      packMask0.classList.add('pack-mode');
+      packMask0.dataset.packTotal = d.pack_total ? String(d.pack_total) : '';
+    }
+    if(packTip0){
+      packTip0.innerHTML = '<b>整季合集</b>';
+      packTip0.style.display = '';
+    }
+  }
 
   const seT = document.getElementById('seTitle');
   if(seT) seT.textContent = isNew ? '添加订阅' : '编辑订阅';
@@ -4445,6 +5245,14 @@ function openSubModal(idx){
   setv('m_start', d.start_episode || '');
   setv('m_path', d.custom_path || '');
   setv('m_tags', d.tags || '');
+  setv('m_soffset', (d.season_offset != null ? d.season_offset : ''));
+  SOFF_SUGGEST = null;
+  SOFF_ORIG_SEASON = String(d.season || '');
+  if(d.season_offset && (parseInt(d.season, 10) || 0) >= 2){
+    renderOffsetHint('当前偏移 <b>' + esc(d.season_offset) + '</b>：绝对集号减去 ' + esc(d.season_offset) + ' 就是本季集号；可点「自动识别」重新核对。');
+  } else {
+    renderOffsetHint('');
+  }
 
   swSet('m_enable', isNew ? true : (d.enable !== false));
   swSet('m_movie', !!d.is_movie);
@@ -4470,11 +5278,18 @@ function openSubModal(idx){
   if(adv) adv.open = false;
 
   refreshModalTmdbLink();
+  refreshSubPathUi();
   const mask = document.getElementById('subModalMask');
   if(mask) mask.classList.add('show');
   if(isNew){
     const ti = document.getElementById('m_title');
     if(ti) setTimeout(()=>{ try{ ti.focus(); }catch(e){} }, 80);
+  } else if((parseInt(d.season, 10) || 0) >= 2 && !d.season_offset && !d.is_movie){
+    // 多季订阅但没填偏移：打开编辑窗时自动在后台识别一次，结果只提示不直接写入
+    setTimeout(()=>{
+      const mm = document.getElementById('subModalMask');
+      if(mm && mm.classList.contains('show') && MODAL_IDX === idx) detectSeasonOffset(true);
+    }, 320);
   }
 }
 
@@ -4491,7 +5306,7 @@ async function delFromModal(){
   if(!ok) return;
   subs.splice(MODAL_IDX, 1);
   closeSubModal();
-  await persistSubs(`已删除「${name}」`);
+  await persistSubs(`已删除「${name}」`, {type:'delete', title:name});
 }
 
 function closeSubModal(){
@@ -4514,6 +5329,76 @@ function refreshModalTmdbLink(){
   }
 }
 
+// 订阅弹窗：电影 / 剧场版模式下隐藏季、起始集、集数偏移，并把保存路径提示切到剧场版模板
+let _subPathSeq = 0;
+let _subPathTimer = null;
+function subDefaultPathTpl(movie){
+  const p = (typeof CONFIG !== 'undefined' && CONFIG && CONFIG.paths) || {};
+  if(movie) return p.movie || '/Media/Anime-Movie/${title} {tmdb-${tmdbid}}';
+  return p.download || '/Media/Anime/${title} {tmdb-${tmdbid}}/Season ${seasonFormat}';
+}
+function refreshSubPathUi(){
+  const mv = swOn('m_movie');
+  const mask = document.getElementById('subModalMask');
+  const pack = !!(mask && mask.classList.contains('pack-mode'));
+  const eprow = document.getElementById('m_eprow');
+  if(eprow) eprow.style.display = mv ? 'none' : '';
+  const startField = document.getElementById('m_start_field');
+  if(startField) startField.style.display = (mv || pack) ? 'none' : '';
+  const soffField = document.getElementById('m_soffset_field');
+  if(soffField) soffField.style.display = (mv || pack) ? 'none' : '';
+  const packTip = document.getElementById('m_pack_tip');
+  if(packTip) packTip.style.display = (pack && !mv) ? '' : 'none';
+  const mp = document.getElementById('m_path');
+  if(mp) mp.placeholder = subDefaultPathTpl(mv);
+  const hint = document.getElementById('m_path_hint');
+  if(hint){
+    hint.innerHTML = mv
+      ? '电影 / 剧场版：保存时套用剧场版路径模板 <code>' + esc(subDefaultPathTpl(true)) + '</code>，文件名按剧场版模板命名。'
+      : (pack
+        ? '剧集合集：保存时套用番剧路径模板 <code>' + esc(subDefaultPathTpl(false)) + '</code>，下载后逐集改名归入对应 Season 目录。'
+        : '剧集：保存时套用番剧路径模板 <code>' + esc(subDefaultPathTpl(false)) + '</code>。');
+  }
+  scheduleSubPathPreview();
+}
+function scheduleSubPathPreview(){
+  clearTimeout(_subPathTimer);
+  _subPathTimer = setTimeout(refreshSubPathPreview, 220);
+}
+async function refreshSubPathPreview(){
+  const hint = document.getElementById('m_path_hint');
+  if(!hint) return;
+  const mv = swOn('m_movie');
+  const mp = document.getElementById('m_path');
+  const custom = mp ? String(mp.value || '').trim() : '';
+  const defTpl = subDefaultPathTpl(mv);
+  const tpl = custom || defTpl;
+  const seq = ++_subPathSeq;
+  const title = String((document.getElementById('m_title') || {}).value || '').trim();
+  const tmdbid = String((document.getElementById('m_tmdb') || {}).value || '').trim();
+  const seasonRaw = parseInt((document.getElementById('m_season') || {}).value, 10);
+  hint.innerHTML = (custom ? '自定义路径模板 ' : (mv ? '电影 / 剧场版：套用剧场版路径模板 ' : '剧集：套用番剧路径模板 ')) +
+    '<code>' + esc(tpl) + '</code>' + (mv ? '，文件名按剧场版模板命名' : '');
+  if(!tpl) return;
+  try{
+    const payload = {template: tpl, kind: mv ? 'movie' : 'path'};
+    if(title) payload.title = title;
+    if(tmdbid) payload.tmdbid = tmdbid;
+    if(!mv) payload.season = seasonRaw > 0 ? seasonRaw : 1;
+    const r = await api('/api/tpl/preview', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    if(seq !== _subPathSeq) return;
+    if(r && r.ok && r.result){
+      hint.innerHTML = (custom ? '自定义保存路径：' : (mv ? '电影 / 剧场版：留空套用剧场版路径模板 ' : '剧集：留空套用番剧路径模板 ')) +
+        (custom ? '' : '<code>' + esc(defTpl) + '</code> → ') +
+        '实际保存到 <code>' + esc(r.result) + '</code>' +
+        (mv ? '，文件名按剧场版模板命名' : '');
+    }
+  }catch(e){ /* 保留上面已显示的模板文本 */ }
+}
+
 async function matchTmdbNow(){
   _pvTmdbSeq++;
   const t = String((document.getElementById('m_title') || {}).value || '').trim();
@@ -4534,6 +5419,8 @@ async function matchTmdbNow(){
     // 按 TMDB 返回的真实类型同步「电影 / 剧场版」开关，避免电影 ID 拼成 /tv/ 链接
     const isMv = item.kind === 'movie';
     swSet('m_movie', isMv);
+    refreshModalTmdbLink();
+    refreshSubPathUi();
     const hh = document.getElementById('m_tmdb_hint');
     if(hh) hh.innerHTML = '<span class="muted">→ 匹配到 ' + esc(item.name) +
       (item.year ? esc(' (' + item.year + ')') : '') + ' · ' + (isMv ? '电影' : '剧集') + '</span>';
@@ -4566,12 +5453,43 @@ async function saveSubModal(){
     match: val('m_match').split('|').map(x=>x.trim()).filter(Boolean),
     exclude: val('m_exclude').split('|').map(x=>x.trim()).filter(Boolean),
   };
+  const soff = num('m_soffset');
+  payload.season_offset = (soff && soff > 0) ? soff : null;
+  if(payload.is_movie){
+    // 集字段只在剧集模式有意义，电影 / 剧场版一律清空
+    payload.season = null;
+    payload.start_episode = null;
+    payload.season_offset = null;
+  }
+  const packMask = document.getElementById('subModalMask');
+  const packMode = !!(packMask && packMask.classList.contains('pack-mode'));
+  if(packMode){
+    // 整季合集种子不按单集匹配：起始集、集数偏移不生效
+    payload.start_episode = null;
+    payload.season_offset = null;
+    payload.is_pack = true;
+    payload.pack_total = parseInt((packMask && packMask.dataset.packTotal) || '0', 10) || null;
+  } else {
+    payload.is_pack = false;
+    payload.pack_total = null;
+  }
   if(!payload.match.length) payload.match = [title];
   // 手动重新启用订阅时清掉「电影已完成」标记，恢复追更状态
   if(payload.enable) payload.completed_at = null;
 
+  // 检测到了偏移但用户还没点「应用」：保存前再确认一次，避免漏填
+  if(payload.season >= 2 && !payload.season_offset && SOFF_SUGGEST && !payload.is_movie && !packMode){
+    const ok = await uiConfirm({
+      title: '应用集数偏移',
+      msg: `检测到集数偏移 ${SOFF_SUGGEST.offset}（${soffEvidence(SOFF_SUGGEST, {season: payload.season})}），是否一并保存？选取消则不填偏移。`,
+      okText: `应用 ${SOFF_SUGGEST.offset}`
+    });
+    if(ok) payload.season_offset = SOFF_SUGGEST.offset;
+  }
+
   CONFIG.subscriptions = CONFIG.subscriptions || [];
   const idx = MODAL_IDX;
+  const oldTitle = (idx >= 0 && CONFIG.subscriptions[idx]) ? (CONFIG.subscriptions[idx].title || '') : '';
   // 前端先拦一道：同名或同一 TMDB ID 不允许重复添加（编辑自己时跳过自己）
   const dup = findDupSub(CONFIG.subscriptions, payload, idx);
   if(dup){
@@ -4586,8 +5504,16 @@ async function saveSubModal(){
     payload.current_episode = 0;
     CONFIG.subscriptions.push(payload);
   }
+  const ev = {
+    type: idx >= 0 ? 'update' : 'add',
+    title: payload.title,
+    old_title: oldTitle,
+    is_movie: !!payload.is_movie,
+    season: payload.season,
+    pack_total: packMode ? (parseInt((packMask && packMask.dataset.packTotal) || '0', 10) || null) : null,
+  };
   closeSubModal();
-  const ok = await persistSubs(idx >= 0 ? '订阅已更新' : '订阅已添加');
+  const ok = await persistSubs(idx >= 0 ? '订阅已更新' : '订阅已添加', ev);
   if(ok) loadHome();
 }
 
@@ -4609,12 +5535,49 @@ function bindLateHandlers(){
   const mTmdb = document.getElementById('m_tmdb');
   if(mTmdb && !mTmdb.dataset.bound){
     mTmdb.dataset.bound = '1';
-    mTmdb.addEventListener('input', refreshModalTmdbLink);
+    mTmdb.addEventListener('input', ()=>{ refreshModalTmdbLink(); scheduleSubPathPreview(); });
   }
   const mMovie = document.getElementById('m_movie');
   if(mMovie && !mMovie.dataset.bound){
     mMovie.dataset.bound = '1';
-    mMovie.addEventListener('click', refreshModalTmdbLink);
+    // 切换电影 / 剧场版：联动 TMDB 链接、季/集数偏移字段显隐与保存路径提示
+    mMovie.addEventListener('click', ()=>{ refreshModalTmdbLink(); refreshSubPathUi(); });
+  }
+  const mPath = document.getElementById('m_path');
+  if(mPath && !mPath.dataset.bound){
+    mPath.dataset.bound = '1';
+    mPath.addEventListener('input', scheduleSubPathPreview);
+  }
+
+  // 订阅弹窗：改季号时清掉旧偏移并重新识别；改标题时丢弃过期的检测建议
+  const mSeason = document.getElementById('m_season');
+  if(mSeason && !mSeason.dataset.bound){
+    mSeason.dataset.bound = '1';
+    mSeason.addEventListener('input', ()=>{
+      scheduleSubPathPreview();
+      const v = String(mSeason.value || '').trim();
+      if(SOFF_ORIG_SEASON !== '' && v !== SOFF_ORIG_SEASON){
+        const el = document.getElementById('m_soffset');
+        if(el && el.value !== '') el.value = '';
+        SOFF_SUGGEST = null;
+        renderOffsetHint('季号已修改，旧偏移已清空；点「自动识别」或离开输入框即可按新季号重新推算。');
+      }
+    });
+    mSeason.addEventListener('change', ()=>{
+      const v = parseInt(mSeason.value, 10);
+      const t = String((document.getElementById('m_title') || {}).value || '').trim();
+      const el = document.getElementById('m_soffset');
+      const hasOff = el && String(el.value || '').trim() !== '';
+      if(v >= 2 && t && !hasOff && !swOn('m_movie')){
+        SOFF_ORIG_SEASON = String(v);
+        detectSeasonOffset(true);
+      }
+    });
+  }
+  const mTitleInp = document.getElementById('m_title');
+  if(mTitleInp && !mTitleInp.dataset.bound){
+    mTitleInp.dataset.bound = '1';
+    mTitleInp.addEventListener('input', ()=>{ SOFF_SUGGEST = null; scheduleSubPathPreview(); });
   }
 
   // 订阅卡片：点一下弹编辑窗
@@ -4693,14 +5656,41 @@ window.addEventListener('hashchange', ()=>{
   pvUpdateSortUi();
 
   bindLateHandlers();
+  // 初始化拉配置：网络抖动 / 超时自动重试，不再直接失败后整页停住。
+  let initCfg = null, initTry = 0, initMsg = '';
+  while(!initCfg){
+    try{
+      initCfg = await api('/api/config', { timeoutMs: 12000 });
+    }catch(e){
+      initTry++;
+      const msg = (e && e.message) || '网络异常';
+      console.error('[mtrss] 初始化拉取配置失败（第 ' + initTry + ' 次）:', e);
+      if(initTry === 1 || msg !== initMsg){
+        toast('初始化失败: ' + msg + '，正在自动重试…', 'err');
+      }
+      initMsg = msg;
+      await new Promise(r=>setTimeout(r, Math.min(3000, 400 * initTry)));
+    }
+  }
   try{
-    await loadConfig();
+    applyConfig(initCfg);
     await loadStatus();
     loadHome();
     const hh = (location.hash || '').replace('#', '');
     if(hh && document.getElementById('pane-' + hh)) switchTab(hh);
-  }catch(e){ toast('初始化失败: '+e.message, 'err'); }
-  setInterval(loadStatus, 15000);
+    if(initTry > 0){ toast('已重新连接服务', 'ok'); }
+  }catch(e){
+    console.error('[mtrss] 初始化渲染失败:', e);
+    toast('初始化失败: ' + ((e && e.message) || '页面渲染异常'), 'err');
+  }
+  setInterval(()=>{
+    loadStatus();
+    // 当前页签的数据也顺手刷新：合集下载完成后不用手动刷新也能看到「已完结」
+    const active = document.querySelector('.tabpane.active');
+    const id = active ? active.id : '';
+    if(id === 'pane-home') loadHome();
+    else if(id === 'pane-subs') refreshSubsConfig();
+  }, 15000);
 })();
 </script>
 
@@ -4732,15 +5722,26 @@ window.addEventListener('hashchange', ()=>{
         <p class="tmdb-hint" id="m_tmdb_hint"></p>
       </div>
 
-      <div class="field-row">
-        <div class="field">
+      <div class="se-pack-tip" id="m_pack_tip" style="display:none"></div>
+
+      <div class="field-row" id="m_eprow">
+        <div class="field" id="m_season_field">
           <label>季</label>
           <input type="number" min="1" id="m_season" placeholder="不限">
         </div>
-        <div class="field">
+        <div class="field" id="m_start_field">
           <label>起始集</label>
           <input type="number" min="1" id="m_start" placeholder="不限">
         </div>
+      </div>
+
+      <div class="field" id="m_soffset_field">
+        <label>集数偏移 · 绝对集号换算（可留空）</label>
+        <div class="tmdb-inline">
+          <input type="number" min="1" id="m_soffset" placeholder="如 165，留空不换算" style="flex:1;min-width:110px">
+          <button type="button" id="m_soffset_btn" onclick="detectSeasonOffset()">自动识别</button>
+        </div>
+        <p class="tmdb-hint" id="m_soffset_hint"></p>
       </div>
 
       <div class="sw-row">
@@ -4767,6 +5768,7 @@ window.addEventListener('hashchange', ()=>{
           <div class="field">
             <label>自定义保存路径（留空用全局模板）</label>
             <input type="text" id="m_path" class="mono" placeholder="/Media/Anime/${title} {tmdb-${tmdbid}}/Season ${seasonFormat}">
+            <p class="tmdb-hint" id="m_path_hint" style="margin:4px 0 0"></p>
           </div>
           <div class="field">
             <label>标签（逗号分隔，留空默认用订阅名）</label>
@@ -4819,6 +5821,11 @@ window.addEventListener('hashchange', ()=>{
           <input type="text" id="ml_path" class="mono" placeholder="/Media/Anime-Movie/${title} {tmdb-${tmdbid}}" autocomplete="off" spellcheck="false">
           <p class="tmdb-hint" id="ml_path_hint" style="margin:0"></p>
         </div>
+        <div class="field">
+          <label>标签（逗号分隔，留空自动归入片名分组；第一个标签用于下载页分组）</label>
+          <input type="text" id="ml_tags" placeholder="留空归入片名分组" autocomplete="off" spellcheck="false">
+          <p class="tmdb-hint" id="ml_tags_hint" style="margin:0">留空默认用去掉季号后的片名做分组标签，同系列多季会自动归为一组并按季号排序；季号自动从名称 / 种子名识别，卡片显示为「第 N 季」。</p>
+        </div>
         <div class="sw-row" id="ml_rename_row" style="display:none">
           <div>
             <div class="sw-t">按集数自动重命名合集视频</div>
@@ -4865,6 +5872,26 @@ window.addEventListener('hashchange', ()=>{
     <div class="cf-foot">
       <button class="cf-cancel" onclick="uiConfirmClose(false)">取消</button>
       <button class="cf-ok" id="confirmOk" onclick="uiConfirmClose(true)">确认清空</button>
+    </div>
+  </div>
+</div>
+
+<div class="confirm-mask" id="dlDelMask" onclick="if(event.target===this) dlDelClose(null)">
+  <div class="confirm-box" role="dialog" aria-modal="true" aria-labelledby="dlDelTitle">
+    <div class="cf-head">
+      <h3 id="dlDelTitle">删除任务</h3>
+      <button class="cf-x" onclick="dlDelClose(null)" aria-label="关闭">✕</button>
+    </div>
+    <div class="cf-body">
+      <span class="cf-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="10" fill="#f56c6c"/><path d="M12 7.2v6.2" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="16.7" r="1.3" fill="#fff"/></svg>
+      </span>
+      <p id="dlDelMsg">确定继续？</p>
+    </div>
+    <div class="cf-foot dl-del-foot">
+      <button class="cf-cancel" onclick="dlDelClose(null)">取消</button>
+      <button class="cf-soft" id="dlDelSoft" onclick="dlDelClose('soft')">仅删记录</button>
+      <button class="cf-ok" id="dlDelHard" onclick="dlDelClose('hard')">删除记录和文件</button>
     </div>
   </div>
 </div>

@@ -20,7 +20,7 @@ import threading
 from collections import Counter
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
-from urllib.parse import urlencode, urlsplit, parse_qs
+from urllib.parse import urlencode, urlsplit, parse_qs, quote
 
 import requests
 from flask import Flask, jsonify, request, render_template, Response, make_response
@@ -75,8 +75,6 @@ DEFAULT_CONFIG = {
         "api_key": "",
         "category": "m-team",
         "save_path": "/Media/Downloads",
-        # 下载时给任务打的标签，逗号分隔。可被单个订阅覆盖。
-        "tags": "",
         # 下载完成后怎么处理（由后台每 15 秒检查一次）：
         #   none  = 不处理，任务留在 qB 里继续做种
         #   pause = 一到达 100% 就停止任务（不再做种）
@@ -165,6 +163,9 @@ DEFAULT_CONFIG.update({
 app = Flask(__name__, template_folder="templates")
 _lock = threading.Lock()
 _running = False
+_run_lock = threading.Lock()
+_run_seq = 0                  # 每次检查开始前自增，前端用来判断「新订阅的立即检查」何时完成
+_run_pending = False          # 检查进行中又被触发：本轮结束后自动再跑一轮
 _last_run = None
 _logs = []                      # 结构化日志（最新在末尾），由 _log_lock 保护
 _log_lock = threading.RLock()
@@ -263,6 +264,9 @@ def load_config():
     # 旧配置里残留的「只下免费种」已废弃（RSS 拿不到真实的促销信息），读入即丢弃
     if isinstance(merged.get("filter"), dict):
         merged["filter"].pop("only_free", None)
+    # 旧版全局下载标签已废弃：订阅默认用订阅名、手动添加默认用片名/合集名，各自单独填
+    if isinstance(merged.get("qbittorrent"), dict):
+        merged["qbittorrent"].pop("tags", None)
     return merged
 
 
@@ -347,9 +351,9 @@ def db_conn():
                 hash TEXT, sub_title TEXT, item_title TEXT,
                 season INTEGER, episode TEXT, target TEXT, save_path TEXT,
                 ts INTEGER, tries INTEGER DEFAULT 0, done INTEGER DEFAULT 0,
-                note TEXT
-            )"""
-        )
+            note TEXT
+        )"""
+    )
     # 合集 / 整包批量重命名队列：合集种子是多个文件，不能沿用 pending_rename
     # 的「只改最大视频」逻辑，这里单独记录，等下载完成后逐个文件按集数改名。
     conn.execute(
@@ -365,11 +369,294 @@ def db_conn():
             ts INTEGER,
             tries INTEGER DEFAULT 0,
             done INTEGER DEFAULT 0,
-            note TEXT
+            note TEXT,
+            season INTEGER
+        )"""
+    )
+    # 老库补列：batch_rename.season（重命名完收尾时决定 Season XX 目录名）
+    bcols = {r["name"] for r in conn.execute("PRAGMA table_info(batch_rename)")}
+    if "season" not in bcols:
+        try:
+            conn.execute("ALTER TABLE batch_rename ADD COLUMN season INTEGER")
+        except Exception:
+            pass
+    # 手动添加任务的展示元数据：hash -> 标签 / 干净标题 / 类型 / 季号。
+    # 下载页按标签分组、组内按季号排序并显示干净的合集名都靠它。
+    # 老任务没有这里的记录时，由 task_meta_map() 回退查 batch_rename / downloaded。
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS task_meta (
+            hash TEXT PRIMARY KEY,
+            tag TEXT,
+            title TEXT,
+            kind TEXT,
+            season INTEGER,
+            ts INTEGER
         )"""
     )
     conn.commit()
     return conn
+
+
+_CN_NUM = {
+    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+}
+
+
+def _cn_to_int(text):
+    """中文 / 阿拉伯数字转整数（支持 1~99，如 一、十、十二、二十）。"""
+    s = str(text or "").strip()
+    if not s:
+        return None
+    if s.isdigit():
+        return int(s)
+    if "十" in s:
+        left, _, right = s.partition("十")
+        tens = _CN_NUM.get(left, 1) if left else 1
+        ones = _CN_NUM.get(right, 0) if right else 0
+        if left and left not in _CN_NUM:
+            return None
+        if right and right not in _CN_NUM:
+            return None
+        return tens * 10 + ones
+    return _CN_NUM.get(s)
+
+
+_RE_SEASON_CN = re.compile(r"第\s*([0-9一二三四五六七八九十两]+)\s*[季部]")
+_RE_SEASON_EN = re.compile(r"(?<![A-Za-z0-9])Season[\s._-]*0?(\d{1,2})(?![0-9])", re.I)
+_RE_SEASON_S = re.compile(r"(?<![A-Za-z0-9])S0?(\d{1,2})(?![0-9])", re.I)
+# 标题末尾的季号（用于剥出干净片名做默认分组标签）
+_RE_TITLE_SEASON_TAIL = re.compile(
+    r"[\s._\-·:：]*[\(\[【（]?\s*(?:第\s*[0-9一二三四五六七八九十两]+\s*[季部]"
+    r"|Season\s*0?\d{1,2}|(?<![A-Za-z0-9])S0?\d{1,2})(?![0-9])\s*[\)\]】）]?\s*$",
+    re.I,
+)
+
+
+def int_to_cn(n):
+    """整数转中文（1~99，用于「第一季」「第二季」这种展示名）。"""
+    try:
+        n = int(n)
+    except Exception:
+        return str(n)
+    digits = "零一二三四五六七八九"
+    if n <= 0:
+        return str(n)
+    if n < 10:
+        return digits[n]
+    if n < 20:
+        return "十" + (digits[n % 10] if n % 10 else "")
+    if n < 100:
+        return digits[n // 10] + "十" + (digits[n % 10] if n % 10 else "")
+    return str(n)
+
+
+def strip_season_title(title):
+    """剥掉标题末尾的季号，得到干净片名（「镇魂街 第二季」→「镇魂街」）。
+
+    手动添加合集时用干净片名做默认分组标签 / 无 TMDB 时的目录名，
+    避免用户把名称写成「镇魂街 第二季」后默认标签跟着带季号，
+    导致多季合集被拆成两个分组。
+    """
+    t = str(title or "").strip()
+    if not t:
+        return ""
+    out = t
+    for _ in range(3):
+        new = _RE_TITLE_SEASON_TAIL.sub("", out).strip(" ._-·:：")
+        if not new or new == out:
+            break
+        out = new
+    return out or t
+
+
+def _title_group_key(text):
+    t = strip_season_title(text)
+    return re.sub(r"\s+", "", t).casefold()
+
+
+def existing_group_tag_for(title, exclude_hash=""):
+    """找同一部动漫已有任务用过的分组标签，新一季留空标签时自动沿用。
+
+    例：第一季手动添加时标签填了「镇魂街合集」，第二季名称是「镇魂街」，
+    留空标签也能归到「镇魂街合集」组里，而不是新建一个「镇魂街」分组。
+    """
+    base = _title_group_key(title)
+    if not base:
+        return ""
+    ex = str(exclude_hash or "").strip().lower()
+    counts = {}
+    try:
+        conn = db_conn()
+        try:
+            rows = conn.execute(
+                "SELECT hash, tag, title, ts FROM task_meta WHERE tag IS NOT NULL AND tag != '' "
+                "ORDER BY ts DESC"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return ""
+    for r in rows:
+        h = str(r["hash"] or "").strip().lower()
+        if ex and h == ex:
+            continue
+        tag = str(r["tag"] or "").strip()
+        if not tag:
+            continue
+        if _title_group_key(r["title"] or "") == base:
+            counts[tag] = counts.get(tag, 0) + 1
+    if not counts:
+        return ""
+    # 用得最多的标签优先；并列时取最近使用的（rows 已按 ts 倒序，dict 顺序保留首次出现）
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def detect_season(*texts):
+    """从名称 / 种子名里识别季号（1 起），识别不到返回 None。
+
+    例：「镇魂街 第二季」→ 2；「镇魂街.Rakshasa.Street.S01.2016...」→ 1；
+        「Mushoku Tensei Season 2」→ 2。优先中文「第N季」，其次 Season N / Sxx。
+    """
+    for text in texts:
+        t = str(text or "")
+        if not t:
+            continue
+        m = _RE_SEASON_CN.search(t)
+        if m:
+            n = _cn_to_int(m.group(1))
+            if n and n > 0:
+                return n
+        m = _RE_SEASON_EN.search(t)
+        if m:
+            n = int(m.group(1))
+            if n > 0:
+                return n
+        m = _RE_SEASON_S.search(t)
+        if m:
+            n = int(m.group(1))
+            if n > 0:
+                return n
+    return None
+
+
+_RE_EP_SEAS = re.compile(r"(?<![A-Za-z0-9])S0?(\d{1,2})[\s._-]*E0?(\d{1,4})(?![0-9])", re.I)
+_RE_EP_E = re.compile(r"(?<![A-Za-z0-9])EP?[\s._-]*0?(\d{1,4})(?![0-9])", re.I)
+_RE_EP_CN = re.compile(r"第\s*([0-9一二三四五六七八九十百两]+)\s*[集话話]")
+
+
+def detect_episode(text):
+    """从单集文件名里识别 (季号, 集号)，识别不到的返回 None。
+
+    例：「镇魂街 S05E01.mkv」→ (5, 1)；「Show.s02e05.1080p」→ (2, 5)；
+        「某番 第5季 第01集」→ (5, 1)；「某番 EP07」→ (None, 7)。
+    """
+    t = str(text or "")
+    if not t:
+        return None, None
+    m = _RE_EP_SEAS.search(t)
+    if m:
+        s = int(m.group(1))
+        e = int(m.group(2))
+        season = s if s > 0 else detect_season(t)
+        return season, (e if e > 0 else None)
+    m = _RE_EP_CN.search(t)
+    if m:
+        e = _cn_to_int(m.group(1))
+        return detect_season(t), (e if e and e > 0 else None)
+    m = _RE_EP_E.search(t)
+    if m:
+        e = int(m.group(1))
+        return detect_season(t), (e if e > 0 else None)
+    return detect_season(t), None
+
+
+def save_task_meta(hash_, tag="", title="", kind="", season=None):
+    """记录手动添加任务的展示元数据（hash 小写主键，重复添加会更新）。"""
+    h = str(hash_ or "").strip().lower()
+    if len(h) != 40:
+        return False
+    se = season if isinstance(season, int) and season > 0 else None
+    conn = db_conn()
+    try:
+        conn.execute(
+            """INSERT OR REPLACE INTO task_meta (hash, tag, title, kind, season, ts)
+               VALUES (?,?,?,?,?,?)""",
+            (h, (tag or "").strip(), (title or "").strip(), (kind or "").strip(),
+             se, int(time.time())),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def task_meta_map():
+    """返回 {hash(小写): {tag,title,kind,season}}，并兼容没有新表记录的老任务。
+
+    优先级：task_meta → batch_rename（合集批量重命名队列）→ downloaded
+    （guid='manual:<hash>'，sub_title 形如「手动合集：标题」/「手动电影：标题」）。
+    """
+    out = {}
+    try:
+        conn = db_conn()
+        try:
+            for r in conn.execute("SELECT hash, tag, title, kind, season FROM task_meta"):
+                h = str(r["hash"] or "").strip().lower()
+                if len(h) != 40:
+                    continue
+                out[h] = {
+                    "tag": (r["tag"] or "").strip(),
+                    "title": (r["title"] or "").strip(),
+                    "kind": (r["kind"] or "").strip(),
+                    "season": r["season"] if isinstance(r["season"], int) else None,
+                }
+            for r in conn.execute(
+                "SELECT hash, title, item_title, season FROM batch_rename "
+                "WHERE hash IS NOT NULL AND hash != ''"
+            ):
+                h = str(r["hash"] or "").strip().lower()
+                if len(h) != 40 or h in out:
+                    continue
+                title = (r["title"] or "").strip()
+                row_season = r["season"] if isinstance(r["season"], int) and r["season"] > 0 else None
+                out[h] = {
+                    "tag": "",
+                    "title": title,
+                    "kind": "collection",
+                    "season": row_season or detect_season(title, r["item_title"] or ""),
+                }
+            for r in conn.execute(
+                "SELECT guid, title, sub_title, season FROM downloaded "
+                "WHERE guid LIKE 'manual:%'"
+            ):
+                h = str(r["guid"] or "")[7:].strip().lower()
+                if len(h) != 40 or h in out:
+                    continue
+                sub = (r["sub_title"] or "").strip()
+                kind = ""
+                if sub.startswith("手动合集"):
+                    kind = "collection"
+                elif sub.startswith("手动电影"):
+                    kind = "movie"
+                else:
+                    continue
+                title = ""
+                for sep in ("：", ":"):
+                    if sep in sub:
+                        title = sub.split(sep, 1)[1].strip()
+                        break
+                season = r["season"] if isinstance(r["season"], int) and r["season"] > 0 else None
+                if kind == "collection" and season is None:
+                    season = detect_season(title, r["title"] or "")
+                out[h] = {"tag": "", "title": title, "kind": kind, "season": season}
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
 
 
 def queue_rename(hash_, sub_title, item_title, season, episode, target, save_path):
@@ -444,17 +731,18 @@ def drop_rename(hash_):
 # ---------------------------------------------------------------- 合集批量重命名
 
 def queue_batch_rename(hash_, item_title, sub_title, title, tmdb_id="",
-                        air_date="", save_path=""):
+                        air_date="", save_path="", season=None):
     """手动添加合集时记下批量重命名任务（等 qB 下载完成后执行）。"""
+    se = season if isinstance(season, int) and season > 0 else None
     conn = db_conn()
     try:
         conn.execute(
             """INSERT INTO batch_rename
                (hash, sub_title, item_title, title, tmdb_id, air_date,
-                save_path, ts, tries, done, note)
-               VALUES (?,?,?,?,?,?,?,?,0,0,'')""",
+                save_path, ts, tries, done, note, season)
+               VALUES (?,?,?,?,?,?,?,?,0,0,'',?)""",
             (hash_ or None, sub_title, item_title, title, tmdb_id or "",
-             air_date or "", save_path or "", int(time.time())),
+             air_date or "", save_path or "", int(time.time()), se),
         )
         conn.commit()
         return True
@@ -477,17 +765,18 @@ def pending_batch_renames(limit=50):
         conn.close()
 
 
-def finish_batch_rename(row_id, ok, note=""):
+def finish_batch_rename(row_id, ok, note="", hash_=None):
     conn = db_conn()
     try:
         if ok:
             conn.execute(
-                "UPDATE batch_rename SET done=1, note=? WHERE id=?", (note, row_id)
+                "UPDATE batch_rename SET done=1, note=?, hash=COALESCE(hash, ?) WHERE id=?",
+                (note, hash_ or None, row_id),
             )
         else:
             conn.execute(
-                "UPDATE batch_rename SET tries=tries+1, note=? WHERE id=?",
-                (note, row_id),
+                "UPDATE batch_rename SET tries=tries+1, note=?, hash=COALESCE(hash, ?) WHERE id=?",
+                (note, hash_ or None, row_id),
             )
         conn.commit()
     finally:
@@ -499,7 +788,7 @@ _BATCH_SKIP_RE = re.compile(
     r"|preview|pv\d*|cm\d*|creditless)(?:[\s._\-\]\)】]|$)",
     re.I,
 )
-def parse_collection_episode(rel_path):
+def parse_collection_episode(rel_path, default_season=None):
     """从合集中的单个文件路径猜出 (季, 集)，猜不到返回 None。
 
     针对合集里常见的命名：
@@ -548,20 +837,30 @@ def parse_collection_episode(rel_path):
         if season is not None:
             break
     season_in_name = _season_from_text(stem)
+    # 文件名/目录里没写季号时用调用方给的默认季（整季合集订阅的 season），否则按第 1 季
+    base_season = season if season is not None else (default_season or 1)
+    try:
+        base_season = int(base_season)
+    except Exception:
+        base_season = 1
 
     # 1) SxxExx 标准格式
-    ms = re.search(r"[Ss](\d{1,2})\s*[Ee][Pp]?\s*(\d{1,4}(?:\.\d+)?)", stem)
+    # 注意：S02E1.2160p 里的 .2160p 是分辨率，不是小数集号；只有 .5 这种特别篇
+    # 才保留小数，其余小数部分一律丢弃，否则会生成「S02E1.216.mp4」这种文件名。
+    ms = re.search(r"[Ss](\d{1,2})\s*[Ee][Pp]?\s*(\d{1,4})(?:\.(\d+))?", stem)
     if ms:
-        return int(ms.group(1)), (float(ms.group(2)) if "." in ms.group(2) else int(ms.group(2)))
+        ep = int(ms.group(2))
+        if ms.group(3) == "5":
+            ep = float(f"{ep}.5")
+        return int(ms.group(1)), ep
 
-    # 2) 第N集 / 第N话 / EP.03 / Episode 03
-    m = re.search(r"第\s*(\d{1,4}(?:\.\d+)?)\s*[集话話回]", stem)
+    # 2) 第N集 / 第N话 / Episode 03（同样不认小数，避免「第1.2160p」之类误判）
+    m = re.search(r"第\s*(\d{1,4})\s*[集话話回]", stem)
     if not m:
-        m = re.search(r"(?:^|[\s._\-\[\(【])(?:EP|E)(?:isode)?[\s._-]*(\d{1,4}(?:\.\d+)?)(?=[\s._\-\]\)】]|$)", stem, re.I)
+        m = re.search(r"(?:^|[\s._\-\[\(【])(?:EP|E)(?:isode)?[\s._-]*(\d{1,4})(?=[\s._\-\]\)】]|$)", stem, re.I)
     if m:
-        raw = m.group(1)
-        ep = float(raw) if "." in raw else int(raw)
-        return (season_in_name if season_in_name is not None else (season or 1)), ep
+        ep = int(m.group(1))
+        return (season_in_name if season_in_name is not None else base_season), ep
 
     # 3) 常见「 - 01」「 - 1100」「 ~ 05」集数写法
     m = re.search(r"\s[-–—~]\s*(\d{1,4}(?:\.5)?)(?:v\d)?(?=\s|\[|\(|【|$)", stem, re.I)
@@ -569,7 +868,7 @@ def parse_collection_episode(rel_path):
         raw = m.group(1)
         ep = float(raw) if "." in raw else int(raw)
         if ep <= 3000:
-            return (season_in_name if season_in_name is not None else (season or 1)), ep
+            return (season_in_name if season_in_name is not None else base_season), ep
 
     # 4) 方括号里的集数：[01]、[12v2]（排除分辨率 / 年份）
     cands = []
@@ -581,25 +880,110 @@ def parse_collection_episode(rel_path):
             continue
         cands.append(n)
     if len(cands) == 1:
-        return (season_in_name if season_in_name is not None else (season or 1)), cands[0]
+        return (season_in_name if season_in_name is not None else base_season), cands[0]
 
     # 5) 纯集数文件名：01.mkv / 01v2.mkv / E01.mkv（常见于番剧 / Season 01/ 目录）
     m = re.fullmatch(r"(?:E|EP)?[\s._\-]*(\d{1,4})(?:v\d)?", stem, re.I)
     if m:
-        return (season_in_name if season_in_name is not None else (season or 1)), int(m.group(1))
+        return (season_in_name if season_in_name is not None else base_season), int(m.group(1))
 
     # 6) 以集数开头再跟画质等描述：07 1080p.mkv / 07 [1080p].mkv
     m = re.match(r"^\s*(\d{1,4})(?:v\d)?(?=[\s._\-\]\)】]|$)", stem, re.I)
     if m:
         n = int(m.group(1))
         if n <= 3000 and not (1900 <= n <= 2099):
-            return (season_in_name if season_in_name is not None else (season or 1)), n
+            return (season_in_name if season_in_name is not None else base_season), n
 
     return None
 
 
+def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_info, fl):
+    """合集文件重命名后的收尾整理：
+
+    1) qB 任务显示名改成干净的片名（qB 5.x 只改任务名，不动磁盘目录）；
+    2) 多文件合集的根目录改成 Season XX（如 Season 01），并放进番剧目录
+       /Media/Anime/镇魂街 {tmdb-70923}/Season 01，和订阅单集统一结构。
+    """
+    msgs = []
+    season_i = season if isinstance(season, int) and season > 0 else None
+    # 1) qB 任务列表显示名：带上季号 + 合集（「镇魂街 第二季 合集」），标题已含季号则不重复
+    label = (title or "").strip()
+    if label and season_i and not detect_season(label):
+        label = f"{label} 第{int_to_cn(season_i)}季"
+    if label and not label.endswith("合集"):
+        label += " 合集"
+    cur_name = (t.get("name") or "").strip()
+    if label and cur_name != label:
+        ok, msg = qb.rename_torrent(h, label)
+        if ok:
+            msgs.append(f"任务名→{label}")
+        else:
+            log(f"合集任务名改名失败 [{label}]：{msg}", "WARN", "重命名")
+
+    # 2) 多文件合集：根目录 → Season XX，并移入番剧目录
+    if len(fl) <= 1:
+        return "，".join(msgs)
+    if not season_i:
+        season_i = detect_season(title, tname, cur_name) or 1
+    sub_like = {"title": title, "is_movie": False}
+    try:
+        rendered = resolve_save_path(cfg, sub_like, {"title": tname}, season_i, None,
+                                     tmdb_info or {}) or ""
+    except Exception:
+        rendered = ""
+    season_dir = os.path.basename(rendered.rstrip("/")) if rendered else ""
+    if not re.match(r"^(Season|S)\s*\d+$", season_dir, re.I):
+        season_dir = "Season %02d" % season_i
+    show_root = compute_series_root(rendered) if rendered else ""
+    rp = (row.get("save_path") or "").rstrip("/")
+    qb_default = ((cfg.get("qbittorrent") or {}).get("save_path") or "").rstrip("/")
+    if rp and rp != qb_default and show_root and rp != show_root:
+        # 手动填了自定义路径：以它作为番剧根目录
+        show_root = rp
+    if not show_root:
+        show_root = rp or qb_default
+
+    ti = qb.torrent(h) or t
+    content = (ti.get("content_path") or "").rstrip("/")
+    root_name = os.path.basename(content) if content else ""
+    target_root = season_dir
+    try:
+        root_abs = os.path.abspath(os.path.join(show_root, root_name)) if root_name else ""
+        target_abs = os.path.abspath(os.path.join(show_root, target_root))
+        if root_name and root_abs != target_abs and os.path.isdir(target_abs):
+            # 目标季目录已存在（比如订阅单集已建过 Season 01），不覆盖，改用片名目录
+            clean_dir = title or target_root
+            if clean_dir != root_name and not os.path.isdir(os.path.join(show_root, clean_dir)):
+                target_root = clean_dir
+            else:
+                target_root = root_name
+            log(f"合集 [{title}] 的 {season_dir} 目录已存在，改用目录名 {target_root}",
+                "WARN", "重命名")
+    except Exception:
+        pass
+    if root_name and target_root and root_name != target_root:
+        ok, msg = qb.rename_folder(h, root_name, target_root)
+        if ok:
+            msgs.append(f"目录→{target_root}")
+        else:
+            log(f"合集目录改名失败 [{title}] {root_name} → {target_root}：{msg}",
+                "WARN", "重命名")
+    ti = qb.torrent(h) or ti
+    cur_save = (ti.get("save_path") or "").rstrip("/")
+    if show_root and cur_save != show_root:
+        ok, msg = qb.set_location(h, show_root)
+        if ok:
+            msgs.append(f"移入 {os.path.basename(show_root)}")
+        else:
+            log(f"合集移入番剧目录失败 [{title}] → {show_root}：{msg}", "WARN", "重命名")
+    return "，".join(msgs)
+
+
+_BATCH_EMPTY_WARNED = set()   # 合集下完但 qB 暂未返回文件列表：同一任务只提示一次
+
+
 def process_batch_renames(cfg=None, qb=None):
-    """处理合集批量重命名队列（由后台线程每 15 秒调用）。
+    """处理合集批量重命名队列（由后台线程每 5 秒调用）。
 
     等任务下载到 100% 再改，避免大合集还在下载时动文件；
     保持文件原来的子目录（Season 01 之类）不变，只改文件名。
@@ -618,13 +1002,23 @@ def process_batch_renames(cfg=None, qb=None):
     naming = 0
     claimed = set()
     for row in rows:
+        h = ""
         try:
+            title = (row.get("title") or "").strip() or (row.get("item_title") or "")
             t = find_torrent_for_row(qb, {
                 "hash": row.get("hash"),
                 "save_path": row.get("save_path"),
                 "ts": row.get("ts"),
+                "sub_title": row.get("sub_title"),
             }, claimed)
             if not t:
+                # 任务被删 / 找不到：超过 10 分钟就放弃，别一直挂在队列里
+                try:
+                    if row.get("ts") and time.time() - int(row["ts"]) > 600:
+                        finish_batch_rename(row["id"], True, "qB 任务不存在，跳过")
+                        log(f"合集「{title}」找不到对应 qB 任务，已跳过", "WARN", "重命名")
+                except Exception:
+                    pass
                 continue
             h = t.get("hash") or ""
             if h:
@@ -637,9 +1031,13 @@ def process_batch_renames(cfg=None, qb=None):
                 continue  # 还没下完，下一轮再看，不消耗重试次数
             fl = qb.files(h)
             if not fl:
+                # qB 偶尔在刚下完时还没刷新文件列表：下一轮再试，只提示一次
+                wk = (row.get("id"), h)
+                if wk not in _BATCH_EMPTY_WARNED:
+                    _BATCH_EMPTY_WARNED.add(wk)
+                    log(f"合集「{title}」已下完但暂未取到文件列表，稍后重试", "WARN", "重命名")
                 continue
 
-            title = (row.get("title") or "").strip() or (row.get("item_title") or "")
             sub_like = {"title": title, "is_movie": False}
             tmdb_info = {
                 "id": row.get("tmdb_id") or "",
@@ -663,7 +1061,7 @@ def process_batch_renames(cfg=None, qb=None):
                 ext = os.path.splitext(base)[1] or ".mkv"
                 if not re.search(r"\.(mkv|mp4|avi|ts|m2ts|wmv|flv|mov|webm)$", ext, re.I):
                     continue
-                parsed = parse_collection_episode(name)
+                parsed = parse_collection_episode(name, default_season=row.get("season"))
                 if not parsed:
                     skipped += 1
                     continue
@@ -693,20 +1091,38 @@ def process_batch_renames(cfg=None, qb=None):
                     last_err = msg
 
             if renamed == 0 and failed > 0:
-                finish_batch_rename(row["id"], False, f"重命名失败: {last_err}")
+                finish_batch_rename(row["id"], False, f"重命名失败: {last_err}", h)
                 log(f"合集批量重命名失败 [{title}]：{last_err}", "WARN", "重命名")
                 continue
+            org_note = ""
+            try:
+                org_note = _organize_collection_torrent(
+                    qb, row, t, h, cfg, title, row.get("item_title") or "",
+                    row.get("season"), tmdb_info, fl,
+                )
+            except Exception as e:
+                log(f"合集收尾整理异常 [{title}]: {e}", "WARN", "重命名")
             note = f"改名 {renamed} 个" + (f"，跳过 {skipped} 个" if skipped else "")
-            finish_batch_rename(row["id"], True, note)
+            if org_note:
+                note += f"，{org_note}"
+            finish_batch_rename(row["id"], True, note, h)
             naming += 1
-            if renamed:
-                log(f"合集批量重命名完成 [{title}]：{note}", "INFO", "重命名")
+            if renamed or org_note:
+                log(f"合集「{title}」重命名完成：{note}", "INFO", "重命名")
             elif skipped:
-                log(f"合集里没有识别出可重命名的剧集文件 [{title}]（跳过 {skipped} 个）",
-                    "INFO", "重命名")
+                log(f"合集「{title}」没有可重命名的剧集（跳过 {skipped} 个）", "INFO", "重命名")
+            else:
+                log(f"合集「{title}」文件名已符合规范，无需改名", "INFO", "重命名")
+            # 整季合集真正下完并整理好之后，把对应订阅标记为已完结并自动停用，
+            # 否则订阅页会一直停在「追更中 / 未开始」。
+            try:
+                _mark_pack_sub_completed(
+                    row.get("sub_title"), row.get("season"), note=note)
+            except Exception as e:
+                log(f"标记合集订阅完成失败: {e}", "WARN", "订阅")
         except Exception as e:
             try:
-                finish_batch_rename(row["id"], False, f"异常: {e}")
+                finish_batch_rename(row["id"], False, f"异常: {e}", h)
             except Exception:
                 pass
             log(f"合集批量重命名异常: {e}", "WARN", "重命名")
@@ -859,6 +1275,22 @@ def episode_downloaded(series, season, episode):
         conn.close()
 
 
+def pack_downloaded(series, season):
+    """整季合集是否已经成功推送过（同一番剧同一季只下一次季包）。"""
+    if not series or not season:
+        return False
+    conn = db_conn()
+    try:
+        row = conn.execute(
+            "SELECT 1 FROM downloaded WHERE series=? AND season=? AND episode IS NULL "
+            "AND status='ok' LIMIT 1",
+            (series, int(season)),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
 def recent_history(limit=100):
     conn = db_conn()
     try:
@@ -888,7 +1320,162 @@ def delete_history(guids=None):
         conn.close()
 
 
+def purge_torrent_records(hash_, task=None):
+    """删除 qB 任务在 mtrss 里的去重 / 重命名记录，并恢复订阅可重新下载。
+
+    - 清理 downloaded（第 1/2 层去重）、pending_rename、batch_rename、task_meta
+    - 关联到「已完结」的电影 / 合集订阅时重新启用订阅并清掉 completed_at
+    - 受影响订阅的追更进度按剩余记录回退，不高于已下载的最大集
+    返回 {"records": 删除的记录数, "resumed": [重新启用的订阅名], "subs": [关联订阅名]}
+    """
+    h = str(hash_ or "").strip().lower()
+    out = {"records": 0, "resumed": [], "subs": []}
+    if not h:
+        return out
+    task_name = str((task or {}).get("name") or "").strip()
+    guids, sub_names = set(), []
+
+    def _add_sub(st):
+        st = str(st or "").strip()
+        if st:
+            sub_names.append(st)
+
+    conn = db_conn()
+    try:
+        pend = [dict(r) for r in conn.execute(
+            "SELECT * FROM pending_rename WHERE lower(COALESCE(hash,''))=?", (h,)
+        ).fetchall()]
+        batch = [dict(r) for r in conn.execute(
+            "SELECT * FROM batch_rename WHERE lower(COALESCE(hash,''))=?", (h,)
+        ).fetchall()]
+        for r in pend + batch:
+            _add_sub(r.get("sub_title"))
+
+        # 1) 手动添加的任务：guid = manual:<hash>
+        for d in conn.execute(
+            "SELECT guid, sub_title FROM downloaded WHERE lower(guid)=?", ("manual:" + h,)
+        ).fetchall():
+            guids.add(d["guid"])
+            _add_sub(d["sub_title"])
+
+        # 2) 自动任务：用重命名队列里的原始种子名 + 订阅名 + 集号定位历史记录
+        for r in pend:
+            it = str(r.get("item_title") or "").strip()
+            st = str(r.get("sub_title") or "").strip()
+            ep = r.get("episode")
+            q = "SELECT guid, sub_title FROM downloaded WHERE title=? AND sub_title=?"
+            args = [it, st]
+            if ep not in (None, ""):
+                try:
+                    args.append(int(float(str(ep))))
+                    q += " AND episode=?"
+                except Exception:
+                    args.append(str(ep))
+                    q += " AND CAST(episode AS TEXT)=?"
+            else:
+                q += " AND episode IS NULL"
+            for d in conn.execute(q, args).fetchall():
+                guids.add(d["guid"])
+                _add_sub(d["sub_title"])
+        for r in batch:
+            it = str(r.get("item_title") or "").strip()
+            st = str(r.get("sub_title") or "").strip()
+            for d in conn.execute(
+                "SELECT guid, sub_title FROM downloaded "
+                "WHERE title=? AND sub_title=? AND episode IS NULL",
+                (it, st),
+            ).fetchall():
+                guids.add(d["guid"])
+                _add_sub(d["sub_title"])
+
+        # 3) 兜底：没有队列记录的老任务，按 qB 任务名等于历史种子名匹配
+        if not guids and task_name:
+            for d in conn.execute(
+                "SELECT guid, sub_title FROM downloaded WHERE title=?", (task_name,)
+            ).fetchall():
+                guids.add(d["guid"])
+                _add_sub(d["sub_title"])
+
+        if guids:
+            ph = ",".join("?" for _ in guids)
+            cur = conn.execute(f"DELETE FROM downloaded WHERE guid IN ({ph})", list(guids))
+            out["records"] = cur.rowcount or 0
+        for r in pend:
+            conn.execute("DELETE FROM pending_rename WHERE id=?", (r["id"],))
+        for r in batch:
+            conn.execute("DELETE FROM batch_rename WHERE id=?", (r["id"],))
+        conn.execute("DELETE FROM task_meta WHERE lower(hash)=?", (h,))
+        conn.commit()
+    except Exception as e:
+        log(f"清理下载记录失败: {e}", "WARN", "下载记录")
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+    # 同一视频只保留一个名字，且排除手动任务（手动任务没有订阅）
+    names = []
+    for st in sub_names:
+        if st.startswith("手动") or _norm_sub_title(st).startswith("手动"):
+            continue
+        if st not in names:
+            names.append(st)
+    out["subs"] = names
+    if not names:
+        return out
+
+    try:
+        cfg = load_config()
+        changed = False
+        # 追更进度回退到剩余记录里的最大集号，否则删掉最新一集后 only_new 仍会挡住重下
+        for st in names:
+            try:
+                conn = db_conn()
+                try:
+                    row = conn.execute(
+                        "SELECT MAX(episode) AS mx FROM downloaded "
+                        "WHERE status='ok' AND episode IS NOT NULL AND sub_title=?",
+                        (st,),
+                    ).fetchone()
+                    mx = int(row["mx"]) if row and row["mx"] is not None else 0
+                finally:
+                    conn.close()
+            except Exception:
+                continue
+            for s in (cfg.get("subscriptions") or []):
+                if _norm_sub_title(s.get("title")) != _norm_sub_title(st):
+                    continue
+                if s.get("is_movie"):
+                    continue
+                try:
+                    cur = int(s.get("current_episode") or 0)
+                except Exception:
+                    cur = 0
+                if cur > mx:
+                    s["current_episode"] = mx
+                    changed = True
+        # 被自动完结的电影 / 合集订阅恢复为追更中
+        for s in (cfg.get("subscriptions") or []):
+            st = str(s.get("title") or "").strip()
+            if not st or not any(_norm_sub_title(st) == _norm_sub_title(x) for x in names):
+                continue
+            if not s.get("completed_at"):
+                continue
+            s.pop("completed_at", None)
+            s["enable"] = True
+            changed = True
+            out["resumed"].append(st)
+        if changed:
+            save_config(cfg)
+    except Exception as e:
+        log(f"恢复订阅状态失败: {e}", "WARN", "订阅")
+    return out
+
+
 # ---------------------------------------------------------------- 工具
+
 
 def _norm_level(level):
     lv = str(level or "INFO").upper()
@@ -1060,6 +1647,46 @@ _NOISE = re.compile(
 )
 
 
+def detect_season_pack(title):
+    """识别整季合集（Season Pack）标题，返回 {"season": n, "total": m|None}，否则 None。
+
+    例："[Anime]Hitori No Shita - The Outcast S04 2021 ... [一人之下 第4季 | 全12集 ...]"
+        → {"season": 4, "total": 12}
+
+    只对没有单集集号（SxxExx / 第N集 / EPxx）的条目判断；单集种子不算合集。
+    满足任一特征即视为季包：全N集 / 全集 / 完结 / Complete / Season Pack / 合集，
+    或标题里带「裸季号」（S04、Season 4、第4季 后面不带 E01）。
+    """
+    t = str(title or "")
+    if not t:
+        return None
+    if _RE_SE.search(t) or _RE_CN.search(t) or _RE_EP.search(t):
+        return None
+    total = None
+    m = re.search(r"全\s*(\d{1,4})\s*[集话話]", t)
+    if not m:
+        m = re.search(r"(?:共|Total)[\s.:：]*(\d{1,4})\s*[集话話]?", t, re.I)
+    if m:
+        try:
+            total = int(m.group(1))
+        except Exception:
+            total = None
+    has_word = bool(re.search(
+        r"全集|合集|完结|Complete|Season\s*Pack|全\s*\d{1,4}\s*[集话話]",
+        t, re.I))
+    has_season = bool(re.search(
+        r"(?<![A-Za-z0-9])S0?[1-9]\d?(?!\s*[Ee]\d)(?![0-9])|"
+        r"(?<![A-Za-z0-9])Season[\s._-]*\d{1,2}(?![0-9])|"
+        r"第\s*[0-9一二三四五六七八九十两]+\s*季",
+        t, re.I))
+    if not (has_word or has_season):
+        return None
+    season = detect_season(t)
+    if not season:
+        return None
+    return {"season": season, "total": total}
+
+
 def parse_episode(title, sub=None):
     """从种子标题里解析出 (番剧名, 季, 集)。
 
@@ -1101,6 +1728,16 @@ def parse_episode(title, sub=None):
             episode = int(m.group(1))
             cut_at = m.start()
 
+    # 标题里显式写的季号（SxxExx 才有；第N集 / EP 不算）
+    explicit_season = season
+
+    # 3.5) 整季合集（Season Pack）：没有单集集号时，从「S04 / 第4季 / 全12集」取季号，
+    #       episode 保持 None，由推送流程按合集处理（下载整包后拆集重命名）。
+    if episode is None and season is None:
+        pack = detect_season_pack(title)
+        if pack:
+            season = pack["season"]
+
     # 4) 订阅里指定的季
     if season is None and sub:
         s = sub.get("season")
@@ -1115,6 +1752,23 @@ def parse_episode(title, sub=None):
                 episode += off
         except Exception:
             pass
+
+    # 6) 分季集号 ↔ 绝对集号换算（可选 season_offset）
+    # 例：一念永恒 完结季（订阅第4季）里 S04E24 与 S01E189 是同一集，
+    # 绝对集号 = 本季集号 + 165。配 season_offset=165 后：
+    #   S04E24 → (4,24)；S01E189 → (4,24)；S01E190 → (4,25)；
+    # 这样两种发布命名能落到同一个 (季,集) 上，去重和追更进度不会重复/漏集。
+    if episode is not None and sub:
+        try:
+            so = int(sub.get("season_offset") or 0)
+        except Exception:
+            so = 0
+        sub_s = sub.get("season")
+        if (so > 0 and isinstance(sub_s, int) and sub_s > 0
+                and episode > so
+                and (explicit_season is None or explicit_season != sub_s)):
+            episode -= so
+            season = sub_s
 
     # ---- 切番剧名 ----
     head = title[:cut_at] if cut_at else title
@@ -1136,8 +1790,12 @@ _MOVIE_CAT_RE = re.compile(r"(movie|电影|劇場|剧场)", re.I)
 _MOVIE_WORD_RE = re.compile(r"(剧场版|劇場版|电影版|大电影|\bthe movie\b|\bfeature film\b)", re.I)
 _SERIES_TOKEN_RE = re.compile(
     r"(?:[Ss]\d{1,2}(?:\s*[Ee][Pp]?\s*\d+)?\b|"
-    r"第\s*[0-9一二三四五六七八九十百]+\s*[季集话話]|"
-    r"全\s*\d+\s*集|\bcomplete\b|\bseason\s*\d+\b|\bova\b|\boad\b)",
+    # 裸 E01 / EP01 / E01-E03（有些发布组省略 Sxx，只写年份 + E 区间）
+    r"(?<![A-Za-z0-9])[Ee][Pp]?\s*\d{1,4}"
+    r"(?:\s*[-~～至到]\s*(?:[Ee][Pp]?\s*)?\d{1,4})?(?![A-Za-z0-9])|"
+    r"第\s*[0-9一二三四五六七八九十百]+\s*"
+    r"(?:[-~～至到]\s*[0-9一二三四五六七八九十百]+\s*)?[季集话話]|"
+    r"全\s*\d+\s*[集话話]|\bcomplete\b|\bseason\s*\d+\b|\bova\b|\boad\b)",
     re.I,
 )
 
@@ -1195,30 +1853,30 @@ def normalize_series(name):
     return en.lower()
 
 
-# 这些中文串不可能是番剧名（季数/画质/语言等常见后缀），跳过
+# 这些中文串不可能是番剧名（季数/画质/语言/发布组元数据等），跳过
 _SERIES_STOPWORDS = {
     "年番", "合集", "特别篇", "剧场版", "国语", "日语", "中字", "简繁",
-    "字幕", "内嵌", "外挂", "高清", "蓝光", "首发", "完结", "全",
+    "字幕", "字幕组", "内嵌", "内封", "外挂", "高清", "蓝光", "首发", "完结", "全",
+    "日漫", "动漫", "动画", "国漫", "电影", "番剧", "电视剧", "美剧", "英剧", "韩剧", "日剧",
+    "类型", "类别", "主演", "演员", "导演", "配音", "声优", "原名", "又名", "别名",
+    "语言", "地区", "集数", "片长", "简介", "标签", "备注", "状态", "首播", "上映",
 }
 
 
 def series_key(title, sub=None):
     """返回用于季集去重的标准化番剧键。
 
-    关键：番剧键优先从「完整原始标题」里取中文，而不是只从 parse_episode
-    解析出的 series 片段里取。原因——
-      种子标题：[Anime]Swallowed Star S07E254 ... [吞噬星空 第7季 | ...]
-      parse_episode 只截季集标记之前的部分，得到 'Anime Swallowed Star'，
-      里面一个中文都没有；而真正的中文番剧名在标题后半段的方括号里。
-      若只看 series 片段，key 就退化成 'animeswallowedstar'，
-      和磁盘文件名「吞噬星空 S07E254.mkv」→ '吞噬星空' 对不上，磁盘去重失效。
-    所以先扫整条标题，取不到中文再退回 series 片段。
+    优先用订阅标题（如「转生成为魔剑」）：订阅名最干净，跨发布组稳定，
+    避免 `[日漫: 転生したら… / 转生成为魔剑了2]` 这种标题把去重键取成「日漫」。
+    订阅名为英文时仍从完整标题里取中文。
     """
     series, season, episode = parse_episode(title, sub)
-    key = normalize_series(title) or normalize_series(series)
-    # 番剧名解析失败时退回订阅标题，避免整批被当成同一部
-    if not key and sub:
-        key = normalize_series(sub.get("title") or "")
+    sub_title = (sub or {}).get("title") or ""
+    sub_key = normalize_series(sub_title)
+    if sub_key and re.search(r"[\u4e00-\u9fff]", sub_title):
+        key = sub_key
+    else:
+        key = normalize_series(title) or normalize_series(series) or sub_key
     return key, season, episode
 
 
@@ -1246,21 +1904,47 @@ def _iter_bracket_segments(text):
 def _clean_suggest_alias(s):
     """把候选别名清洗成干净的番剧名（去前缀、季集、年番、日文假名别名）。"""
     s = re.sub(r"\s+", " ", s or "").strip(" -_·:：")
+    # 括号被截断 / 多层嵌套时，首尾残留的左/右括号都先清掉
+    _wrap_chars = " -_·:：[]【】（）()「」『』"
+    s = re.sub(r"^(?:\s*[\[【][^\]】]{1,24}[\]】])+\s*", "", s)
+    s = s.lstrip(_wrap_chars)
+    s = s.rstrip(_wrap_chars)
+    # 末尾附带说明段（【杜比音效】【配音：…】）直接截掉，别混进片名
+    s = re.sub(r"\s*[【\[].*$", "", s)
+    s = s.rstrip(_wrap_chars)
     s = re.sub(r"^(?:日漫|动漫|动画|国漫|电影|剧场版|番剧|电视剧|美剧|英剧|韩剧|日剧)\s*[:：]\s*", "", s)
     # 「武动乾坤 第七季 S07E05 4K 10bit」→ 去掉季集标记之后的所有画质噪声
     s = re.sub(r"\s+[Ss]\d{1,2}\s*[Ee]\d{1,4}.*$", "", s)
+    # 「雪中悍刀行 第03集 / 第1-3集 / 第68话 / 全12集」→ 去掉集数尾巴
+    s = re.sub(
+        r"\s*(?:全\s*)?第\s*[一二三四五六七八九十百0-9]+\s*"
+        r"(?:[-~—–至到]\s*[一二三四五六七八九十百0-9]+\s*)?[集话話期回]\s*$",
+        "", s)
+    s = re.sub(r"\s*全\s*[0-9]+\s*[集话話]\s*$", "", s)
+    s = re.sub(r"\s+(?:EP?|Episode)\s*\d{1,4}\s*$", "", s, flags=re.I)
     s = re.sub(r"\s*第\s*[一二三四五六七八九十百0-9]+\s*季\s*$", "", s)
+    # 「转生成为魔剑了2」/「… 了 2」→ 续作后缀并回基础片名，便于同一作品合并分组
+    s = re.sub(r"\s*了\s*[0-9]+\s*$", "", s)
     s = re.sub(r"\s*年番\s*\d*\s*$", "", s)
+    s = s.rstrip(_wrap_chars)
     # 去掉末尾假名别名（如「… 魔法少女リリカルなのは」「… 野生のラスボスが…」）
     s = re.sub(r"\s+[\u4e00-\u9fff\u3040-\u30ff]*[\u3040-\u30ff][\u3040-\u30ffー・A-Za-z0-9！!?？\s]*$", "", s)
-    return re.sub(r"\s+", " ", s).strip(" -_·:：")
+    return re.sub(r"\s+", " ", s).strip(_wrap_chars)
 
 
 def _pick_suggest_alias(seg):
-    """从中文方括号段里挑一个像番剧名的别名（按 | / 分段）。"""
+    """从中文方括号段里挑一个像番剧名的别名（按 | / 分段）。
+
+    同一段里常同时有日文原名和中文译名（「日漫: 転生したら… / … / 转生成为魔剑了2」），
+    优先挑不含假名（纯中文）的候选，避免建议名变成日文、和其它条目的中文名分成两组。
+    """
+    cands = []
     for raw in re.split(r"[|｜/／]", seg or ""):
         c = _clean_suggest_alias(raw)
         if not c or c in _SERIES_STOPWORDS or len(c) > 48:
+            continue
+        # 元数据说明段（类型：/ 主演：/ 导演：…）不是片名，跳过
+        if re.match(r"^(?:类型|主演|导演|配音|声优|简介|标签|集数|片长|地区|语言|又名|状态|备注)\s*[:：]", c):
             continue
         cn = len(re.findall(r"[\u4e00-\u9fff]", c))
         if cn == 0:
@@ -1270,8 +1954,13 @@ def _pick_suggest_alias(seg):
             continue
         if re.match(r"^\d", c) and cn < 4:
             continue
-        return c
-    return ""
+        cands.append(c)
+    if not cands:
+        return ""
+    for c in cands:
+        if not re.search(r"[\u3040-\u30ff]", c):
+            return c
+    return cands[0]
 
 
 def suggest_sub_title(title):
@@ -1413,11 +2102,21 @@ def build_template_ctx(sub, item=None, season=None, episode=None, tmdb=None):
         ep_s = ep_fmt = ""
     else:
         ep_s = str(ep)
-        # 254 → 254 保持三位；1 → 01。X.5 集保留小数不补零。
+        # 254 → 254 保持三位；1 → 01。X.5 集保留小数不补零；
+        # 其余小数（如把 2160p 误当 .216 解析出来的 1.216）一律取整数部分，
+        # 防止文件名里出现「S02E1.216.mp4」。
         if isinstance(ep, float) or "." in ep_s:
+            try:
+                fep = float(ep_s)
+                frac = round(fep - int(fep), 4)
+                if frac not in (0.0, 0.5):
+                    ep_s = str(int(fep))
+            except Exception:
+                pass
+        if "." in ep_s:
             ep_fmt = ep_s
         else:
-            ep_fmt = "%02d" % int(ep) if int(ep) < 100 else str(int(ep))
+            ep_fmt = "%02d" % int(ep_s) if int(ep_s) < 100 else str(int(ep_s))
 
     return {
         # ---- 路径 ----
@@ -2305,6 +3004,31 @@ class QB:
             return True, "ok"
         return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
 
+    def rename_folder(self, hash_, old_path, new_path):
+        """重命名任务里的根目录（多文件合集把原始长目录名改成 Season XX）。"""
+        r = self.s.post(
+            f"{self.base}/api/v2/torrents/renameFolder",
+            data={"hash": hash_, "oldPath": old_path, "newPath": new_path},
+            timeout=25,
+        )
+        if r.status_code == 200:
+            return True, "ok"
+        return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
+
+    def set_location(self, hash_, location):
+        """把任务（连同目录）移动到新的保存位置。"""
+        body = ("hashes=" + quote(str(hash_ or ""), safe="")
+                + "&location=" + quote(str(location or ""), safe=""))
+        r = self.s.post(
+            f"{self.base}/api/v2/torrents/setLocation",
+            data=body.encode("utf-8"),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            timeout=60,
+        )
+        if r.status_code == 200:
+            return True, "ok"
+        return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
+
     def stop(self, hash_):
         """停止任务（下载中=暂停下载，做种中=停止做种）。
 
@@ -2328,6 +3052,25 @@ class QB:
             if r.status_code != 404:
                 return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
         return False, "qBittorrent 不支持 stop / pause 接口"
+
+    def delete(self, hashes, delete_files=False):
+        """删除 qB 任务；delete_files=True 时连同已下载的文件一起删掉。"""
+        hs = hashes if isinstance(hashes, (list, tuple, set)) else [hashes]
+        hs = [str(h or "").strip() for h in hs if str(h or "").strip()]
+        if not hs:
+            return False, "缺少 hash"
+        try:
+            r = self.s.post(
+                f"{self.base}/api/v2/torrents/delete",
+                data={"hashes": "|".join(hs),
+                      "deleteFiles": "true" if delete_files else "false"},
+                timeout=30,
+            )
+        except Exception as e:
+            return False, str(e)
+        if r.status_code == 200:
+            return True, "ok"
+        return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
 
     def add_tags(self, hashes, tags):
         """给已有任务补标签（逗号分隔）。标签按「并集」合并，不会覆盖原有标签。"""
@@ -2554,6 +3297,7 @@ def find_torrent_for_row(qb, row, claimed):
     if not sp:
         return None
     ts = int(row.get("ts") or 0)
+    want_tag = str(row.get("sub_title") or "").strip()
     best = None
     for t in qb.list_info():
         th = t.get("hash") or ""
@@ -2562,12 +3306,97 @@ def find_torrent_for_row(qb, row, claimed):
         if (t.get("save_path") or "").rstrip("/") != sp:
             continue
         added = int(t.get("added_on") or 0)
-        # 允许 3 分钟误差：qB 拉 .torrent 有延迟
-        if ts and abs(added - ts) > 180:
-            continue
+        # URL 添加时 qB 拉 .torrent 可能延迟：带同订阅标签的新任务放宽到 30 分钟
+        # （仍要求不早于推送时间太多，避免错配到同一季的老任务）
+        tags = {x.strip() for x in str(t.get("tags") or "").split(",") if x.strip()}
+        same_tag = bool(want_tag) and want_tag in tags
+        if ts:
+            if added < ts - 180 or added > ts + (1800 if same_tag else 180):
+                continue
         if best is None or added > int(best.get("added_on") or 0):
             best = t
     return best
+
+
+def _episode_num_text(episode):
+    if episode in (None, ""):
+        return ""
+    s = str(episode).strip()
+    try:
+        f = float(s)
+        return str(int(f)) if f == int(f) else ("%g" % f)
+    except Exception:
+        return s
+
+
+def _download_log_label(sub_title, season, episode=None, is_pack=False, pack_total=None):
+    """下载日志的简短说明：「名称」第 4 季 第 5 集 / 整季合集（全 12 集）。"""
+    title = str(sub_title or "未命名").strip() or "未命名"
+    season_i = _season_int(season)
+    if is_pack:
+        try:
+            pt = int(pack_total)
+        except Exception:
+            pt = 0
+        parts = []
+        if season_i:
+            parts.append(f"第 {season_i} 季")
+        parts.append(f"整季合集（全 {pt} 集）" if pt else "整季合集")
+        return f"「{title}」" + " · ".join(parts)
+    ep = _episode_num_text(episode)
+    if ep:
+        return f"「{title}」" + (f"第 {season_i} 季 " if season_i else "") + f"第 {ep} 集"
+    return f"「{title}」"
+
+
+def _brief_err(e):
+    """错误信息去掉冗长的签名 URL，只保留原因。"""
+    s = str(e or "")
+    s = re.sub(r"\s+for url:\s*\S+", "", s)
+    s = re.sub(r"https?://\S+", "<url>", s)
+    return s[:300]
+
+
+def qb_task_label(sub_title, season, episode, target="", title=""):
+    """qB 任务列表显示名：中文季集、不带扩展名；只用于显示，磁盘文件名仍按重命名模板。
+
+    例：遮天 S01E194 → 「遮天 第194集」；镇魂街 S05E01 → 「镇魂街 第五季 第1集」；
+    电影/无集数 → 目标文件名去掉扩展名；第 1 季省略季号，多季用中文数字与合集「第X季」一致。
+    """
+    name = (title or sub_title or "").strip()
+    ep_txt = _episode_num_text(episode)
+    if not ep_txt:
+        stem = os.path.splitext(os.path.basename(target or ""))[0].strip()
+        return stem or name
+    if not name:
+        stem = os.path.splitext(os.path.basename(target or ""))[0]
+        m = re.search(r"(?i)\s*S\d{1,2}\s*E\d{1,4}(?:\.\d+)?\s*$", stem)
+        name = (stem[:m.start()] if m else stem).strip(" .-_")
+        if not name:
+            return stem
+    try:
+        season_i = int(season) if season not in (None, "") else 1
+    except Exception:
+        season_i = 1
+    if season_i > 1:
+        return f"{name} 第{int_to_cn(season_i)}季 第{ep_txt}集"
+    return f"{name} 第{ep_txt}集"
+
+
+def _sync_single_task_label(qb, h, t, row, target):
+    """单文件任务同步 qB 列表显示名（只改显示名，不动磁盘文件名）。返回新名字或空串。"""
+    label = qb_task_label(row.get("sub_title"), row.get("season"),
+                          row.get("episode"), target)
+    if not label:
+        return ""
+    cur = (t.get("name") or "").strip()
+    if cur == label:
+        return ""
+    ok, msg = qb.rename_torrent(h, label)
+    if ok:
+        return label
+    log(f"任务显示名同步失败 [{label}]：{msg}", "WARN", "重命名")
+    return ""
 
 
 def rename_one(qb, row, paths_cfg, claimed=None):
@@ -2586,30 +3415,37 @@ def rename_one(qb, row, paths_cfg, claimed=None):
     if not fl:
         return False, "文件列表还没解析出来", h
 
-    # 已经改好了就别重复动
+    # 已经改好了就别重复动；单文件的 qB 显示名顺手同步成中文季集
     if any(os.path.basename(f.get("name") or "") == target for f in fl):
-        return True, "已符合命名", h
+        note = "已符合命名"
+        if len(fl) == 1:
+            lbl = _sync_single_task_label(qb, h, t, row, target)
+            if lbl:
+                note += f"（任务名→{lbl}）"
+        return True, note, h
 
     main = pick_main_video(fl)
     if not main:
         return False, "种子里没有视频文件", h
 
     if os.path.basename(main) == target:
-        return True, "已符合命名", h
+        note = "已符合命名"
+        if len(fl) == 1:
+            lbl = _sync_single_task_label(qb, h, t, row, target)
+            if lbl:
+                note += f"（任务名→{lbl}）"
+        return True, note, h
 
     ok, msg = qb.rename_file(h, main, target)
     if not ok:
         return False, msg, h
 
-    # 顺带把 qB 任务列表里的标题也改掉。
-    # renameFile 只动种子内部的文件，任务名始终是原始种子名，界面上看着像没改过。
-    # 单文件种子（实际追番下到的就是这种）的 name 就是磁盘文件名，
-    # 所以用带扩展名的 target；多文件种子的 name 是根目录名，不能拿文件名覆盖，跳过。
+    # 顺带把 qB 任务列表里的显示名改成中文季集（不带 .mkv）：
+    # qB 5.x 的 rename 只改显示名，磁盘文件已经是上面 renameFile 改好的标准 SxxExx 文件名。
     if len(fl) == 1:
-        ok2, msg2 = qb.rename_torrent(h, target)
-        if ok2:
-            return True, f"{os.path.basename(main)} → {target}（任务名同步）", h
-        log(f"任务名改名失败（文件已改好，不影响刮削）: {msg2}", "WARN", "重命名")
+        lbl = _sync_single_task_label(qb, h, t, row, target)
+        if lbl:
+            return True, f"{os.path.basename(main)} → {target}（任务名→{lbl}）", h
     return True, f"{os.path.basename(main)} → {target}", h
 
 
@@ -2648,29 +3484,25 @@ def process_pending_renames(cfg=None, qb=None):
         if done:
             finish_rename(row["id"], True, note, got)
             if note and "已符合" not in note:
-                log(f"已重命名: {note}", "INFO", "重命名")
+                lbl = _download_log_label(row.get("sub_title"), row.get("season"), row.get("episode"))
+                log(f"重命名完成{lbl}", "INFO", "重命名")
+                log(f"  文件：{note}", "DEBUG", "重命名")
             n += 1
         else:
             finish_rename(row["id"], False, note, got)
-    if n:
-        log(f"本轮重命名完成 {n} 个", "INFO", "重命名")
     return n
 
 
-def sub_download_tags(hit, sub_title, qb_conf=None):
+def sub_download_tags(hit, sub_title=None):
     """订阅下载打到 qB 任务上的标签。
 
     单个订阅自己填了标签就优先用它；没填时默认用订阅名称，
-    这样 qB 任务列表里一眼就能看出是哪部订阅下的（不再全都是同一个全局标签）。
-    订阅名也为空时才退回全局标签。
+    这样 qB 任务列表里一眼就能看出是哪部订阅下的。
     """
     custom = ((hit or {}).get("tags") or "").strip()
     if custom:
         return custom
-    title = (sub_title or "").strip()
-    if title:
-        return title
-    return (((qb_conf or {}).get("tags")) or "").strip()
+    return (sub_title or "").strip()
 
 
 def run_once(force=False):
@@ -2696,11 +3528,10 @@ def run_once(force=False):
         log("没有启用的订阅，跳过", "WARN", "调度")
         return {"ok": False, "msg": "没有启用的订阅"}
 
-    log(f"开始抓取 RSS（pageSize={cfg.get('rss_page_size')}）...", "INFO", "RSS")
     try:
         raw = fetch_rss(url, cfg)
     except Exception as e:
-        log(f"RSS 抓取失败: {e}", "ERROR", "RSS")
+        log(f"RSS 抓取失败: {_brief_err(e)}", "ERROR", "RSS")
         return {"ok": False, "msg": f"RSS 抓取失败: {e}"}
 
     try:
@@ -2709,8 +3540,6 @@ def run_once(force=False):
         log(f"RSS 解析失败: {e}", "ERROR", "RSS")
         return {"ok": False, "msg": f"RSS 解析失败: {e}"}
 
-    log(f"抓取到 {len(items)} 条", "INFO", "RSS")
-
     flt = cfg.get("filter") or {}
     max_per_run = int(flt.get("max_per_run") or 5)
 
@@ -2718,14 +3547,12 @@ def run_once(force=False):
     qb = QB(qb_conf)
     try:
         qb.connect()
-        log(f"qBittorrent 已连接 (ver {qb.version() or '?'})", "INFO", "qBittorrent")
     except Exception as e:
         log(f"qBittorrent 连接失败: {e}", "ERROR", "qBittorrent")
         return {"ok": False, "msg": f"qBittorrent 连接失败: {e}"}
 
     # ---- 第 3、4 层的公共数据，每轮只取一次 ----
     qb_names, qb_paths = qb.existing_names()
-    log(f"qB 现有任务 {len(qb_names)} 个", "DEBUG", "qBittorrent")
 
     # TMDB 与路径模板：每个订阅先算一次，避免每条种子都去请求 TMDB
     sub_meta = {}
@@ -2737,8 +3564,6 @@ def run_once(force=False):
         except Exception as e:
             log(f"TMDB 查询失败（{sname}）: {e}", "WARN", "TMDB")
         sub_meta[sname] = info
-    if any(sub_meta.values()):
-        log(f"TMDB 已命中 {len([v for v in sub_meta.values() if v])} 个订阅", "DEBUG", "TMDB")
 
     prev_rename = (cfg.get("paths") or {}).get("rename", True)
     if prev_rename:
@@ -2788,19 +3613,18 @@ def run_once(force=False):
             scan_targets.append((legacy_root, 0))
 
     if scan_targets:
-        t_scan = time.time()
         all_found = set()
         for root, depth in scan_targets:
             found = scan_local_episodes(root, max_depth=depth)
             local_sets[root] = found
             all_found.update(found)
-        log(f"本地扫描 {len(scan_targets)} 个目录，已有 {len(all_found)} 条集记录"
-            f"（{int((time.time() - t_scan) * 1000)}ms）", "DEBUG", "本地扫描")
 
     pushed = 0
     skipped = 0
+    failed = 0
     dup = 0
     done_movies = set()   # 本轮已成功推送的电影订阅：单集电影只推一部，之后自动停用
+    done_packs = set()    # 本轮已成功推送的 (订阅名, 季号) 合集：同轮多个版本只下一次
     dup_detail = Counter()   # 去重跳过原因：guid / 季集 / 本地 / qB / 进度 / 起始集
     skip_detail = Counter()  # 过滤跳过原因：排除词 / 体积 / 做种 等
     for item in items:
@@ -2828,6 +3652,19 @@ def run_once(force=False):
         # 若这里照种子走，会在媒体库里分裂出 Season 07，Emby 会当成两部剧。
         tpl_season = hit.get("season") if hit.get("season") not in (None, "") else season
 
+        # 整季合集（Season Pack）：没有单集集号，标题带裸 S04 / 全12集 / 合集 等。
+        # 走「下载整包 → 逐集重命名 → 整理成 Season XX + 任务名带合集」的合集流程。
+        pack = detect_season_pack(item["title"]) if episode is None else None
+        is_pack = bool(pack)
+        pk_season = 0
+        pk_key = None
+        if is_pack:
+            try:
+                pk_season = int(tpl_season if tpl_season not in (None, "") else (pack or {}).get("season") or 0)
+            except Exception:
+                pk_season = 0
+            pk_key = (sub_title, pk_season)
+
         # ---- 第 1 层：guid ----
         if not force and item["guid"] in dedupe["guids"]:
             dup += 1
@@ -2847,6 +3684,12 @@ def run_once(force=False):
                 dup_detail["季集"] += 1
                 continue
 
+        # ---- 第 2.5 层：整季合集（同番剧同季下过季包就不再下）----
+        if is_pack and (pk_key in done_packs or (key and pack_downloaded(key, pk_season or (pack or {}).get("season")))):
+            dup += 1
+            dup_detail["合集"] += 1
+            continue
+
         # ---- 第 3 层：磁盘已有文件 ----
         # 注意：种子标题常常不写季（如「吞噬星空.Swallowed.Star.E254」→ season=None），
         # 而磁盘文件名是 ani-rss 规范化后的「吞噬星空 S01E254」→ season=1。
@@ -2856,6 +3699,14 @@ def run_once(force=False):
             target_path = resolve_save_path(cfg, hit, item, tpl_season, episode, cur_tmdb)
         except Exception:
             target_path = (hit.get("save_path") or qb_conf.get("save_path") or "").strip()
+        if is_pack:
+            # 季包先下到番剧根目录，下载完成后再由合集流程把整包目录整理成 Season XX
+            try:
+                _root = compute_series_root(target_path)
+                if _root:
+                    target_path = _root
+            except Exception:
+                pass
         scan_roots = []
         for cand in (compute_series_root(target_path),
                      (hit.get("save_path") or "").strip(),
@@ -2912,7 +3763,7 @@ def run_once(force=False):
             continue
 
         # 标签：订阅自己的优先；没填默认用订阅名（qB 里一眼看出是哪部订阅）。
-        tags = sub_download_tags(hit, sub_title, qb_conf)
+        tags = sub_download_tags(hit, sub_title)
         # 先由 mtrss 走代理把 .torrent 取回来，再上传给 qB——
         # qB 容器不能直连 M-Team 时（连接远程服务器超时）也不会丢任务。
         torrent_bytes = None
@@ -2936,18 +3787,23 @@ def run_once(force=False):
             pushed += 1
             dup_note = bool(getattr(qb, "add_duplicate", False))
             mark_downloaded(item["guid"], item["title"], sub_title, item["size"], "ok",
-                            series=key, season=season, episode=episode)
+                            series=key, season=tpl_season, episode=episode)
             # 本轮内后续种子也要能立刻看到这条记录（同轮多条目时防止重复）
             dedupe["guids"].add(item["guid"])
             if episode is not None and key:
                 dedupe["pairs"].add((key, ep_val))
+            if is_pack and pk_key is not None:
+                done_packs.add(pk_key)
             # 更新订阅进度
             if episode is not None and key:
                 bump_progress(sub_title, episode)
+            dl_label = _download_log_label(
+                sub_title, tpl_season, episode, is_pack, (pack or {}).get("total"))
             if dup_note:
-                log(f"qB 已有相同任务，未重复推送 [{sub_title}] {item['title'][:60]}（{info}）", "INFO", "推送")
+                log(f"qB 已有任务，未重复下载{dl_label}", "DEBUG", "推送")
             else:
-                log(f"已推送 [{sub_title}] {item['title'][:60]} ({item['size_h']}, {info})", "INFO", "推送")
+                log(f"下载{dl_label}", "INFO", "推送")
+                log(f"  种子：{item['title']} · {item['size_h']}", "DEBUG", "推送")
             if target_path and not dup_note:
                 log(f"  保存到 {target_path}", "DEBUG", "推送")
             # 推送成功后把新任务记入本轮集合，防止同轮内重复推
@@ -2957,17 +3813,33 @@ def run_once(force=False):
             # 正常上传文件时 added_hashes 已经有值；URL 兜底时为空，靠轮询反查。
             # 已有任务（dup_note）不改名，避免动到用户原本手动加的任务。
             if not dup_note and (cfg.get("paths") or {}).get("rename", True):
-                try:
-                    newname = render_rename_name(cfg, hit, item, tpl_season, episode,
-                                                 cur_tmdb, ".mkv")
-                except Exception:
-                    newname = ""
-                if newname:
-                    h0 = added_hashes[0] if added_hashes else None
-                    queue_rename(h0, sub_title, item["title"], season, episode,
-                                 newname, target_path)
-                    if not added_hashes:
-                        log("  重命名已排队，等 qB 解析完元数据再改", "DEBUG", "重命名")
+                h0 = added_hashes[0] if added_hashes else None
+                if is_pack:
+                    # 整季合集是多文件种子：等下载完成后逐集重命名、整理 Season XX 目录、
+                    # 任务显示名改成「片名 第X季 合集」。
+                    try:
+                        queue_batch_rename(
+                            h0, item["title"], sub_title,
+                            (cur_tmdb or {}).get("name") or sub_title or item["title"],
+                            str((cur_tmdb or {}).get("id") or hit.get("tmdb_id") or ""),
+                            (cur_tmdb or {}).get("first_air_date") or "",
+                            target_path, tpl_season or (pack or {}).get("season"),
+                        )
+                        if not added_hashes:
+                            log("  合集重命名已排队，等下载完成后逐集改名", "DEBUG", "重命名")
+                    except Exception as e:
+                        log(f"  合集重命名排队失败: {e}", "WARN", "重命名")
+                else:
+                    try:
+                        newname = render_rename_name(cfg, hit, item, tpl_season, episode,
+                                                     cur_tmdb, ".mkv")
+                    except Exception:
+                        newname = ""
+                    if newname:
+                        queue_rename(h0, sub_title, item["title"], tpl_season, episode,
+                                     newname, target_path)
+                        if not added_hashes:
+                            log("  重命名已排队，等 qB 解析完元数据再改", "DEBUG", "重命名")
 
             # 电影 / 剧场版只有一集：推送成功后自动停用订阅并记下完成时间，
             # 不再每轮空转；以后想重下在订阅里手动打开开关即可。
@@ -2976,16 +3848,29 @@ def run_once(force=False):
                 mark_movie_completed(sub_title)
         else:
             mark_downloaded(item["guid"], item["title"], sub_title, item["size"], "fail",
-                            series=key, season=season, episode=episode)
-            log(f"推送失败 {info}: {item['title'][:60]}", "ERROR", "推送")
+                            series=key, season=tpl_season, episode=episode)
+            failed += 1
+            dl_label = _download_log_label(
+                sub_title, tpl_season, episode, is_pack, (pack or {}).get("total"))
+            log(f"下载失败{dl_label}：{_brief_err(info)}", "ERROR", "推送")
 
     _last_run = time.time()
     msg = (f"本轮完成：推送 {pushed} 个，去重跳过 {dup} 个"
            + (f"（{' / '.join(f'{k} {v}' for k, v in dup_detail.items())}）" if dup_detail else "")
            + f"，过滤 {skipped} 个"
            + (f"（{' / '.join(f'{k} {v}' for k, v in skip_detail.items())}）" if skip_detail else "")
+           + (f"，失败 {failed} 个" if failed else "")
            + f"，共 {len(items)} 条")
-    log(msg, "INFO", "调度")
+    # 空转静默：只在有下载 / 过滤 / 失败时记一条简要结果；细分去重原因仅 DEBUG
+    if pushed or skipped or failed:
+        brief = []
+        if pushed:
+            brief.append(f"下载 {pushed} 个")
+        if failed:
+            brief.append(f"失败 {failed} 个")
+        if skipped:
+            brief.append(f"过滤 {skipped} 个")
+        log(f"本轮检查 {len(items)} 条：" + "，".join(brief), "INFO", "调度")
     return {"ok": True, "msg": msg, "pushed": pushed, "dup": dup, "total": len(items)}
 
 
@@ -3002,7 +3887,7 @@ def mark_movie_completed(sub_title):
             changed = True
         if changed:
             save_config(cfg)
-            log(f"电影「{sub_title}」只有一集，已推送并自动停用订阅（需要时手动重新启用）", "INFO", "订阅")
+            log(f"电影「{sub_title}」已下载，订阅自动停用", "INFO", "订阅")
     except Exception as e:
         log(f"自动停用电影订阅失败: {e}", "WARN", "订阅")
 
@@ -3163,6 +4048,41 @@ def finish_monitor_loop():
                 log(f"完成后处理检查失败: {e}", "WARN", "qBittorrent")
 
 
+def start_run_async(force=False):
+    """启动一轮后台检查；同一时间只跑一轮，期间再次触发则排到本轮结束后。
+
+    返回本次检查的序号（run_seq）；若已有检查在跑且新请求已排队，返回 None。
+    """
+    global _running, _run_seq, _run_pending
+    with _run_lock:
+        if _running:
+            _run_pending = True
+            return None
+        _running = True
+        _run_seq += 1
+        seq = _run_seq
+
+    def _worker():
+        global _running, _run_seq, _run_pending
+        run_force = force
+        while True:
+            try:
+                run_once(force=run_force)
+            except Exception as e:
+                log(f"检查异常: {e}", "ERROR", "调度")
+            with _run_lock:
+                if _run_pending:
+                    _run_pending = False
+                    _run_seq += 1
+                    run_force = False
+                    continue
+                _running = False
+                return
+
+    threading.Thread(target=_worker, daemon=True, name="run").start()
+    return seq
+
+
 def scheduler_loop():
     while True:
         try:
@@ -3172,8 +4092,7 @@ def scheduler_loop():
             mins = 15
         time.sleep(max(60, mins * 60))
         try:
-            log("定时任务触发", "INFO", "调度")
-            run_once()
+            start_run_async()
         except Exception as e:
             log(f"定时任务异常: {e}", "ERROR", "调度")
 
@@ -3214,6 +4133,14 @@ def favicon_svg():
     return _serve_template_asset("favicon.svg", "image/svg+xml")
 
 
+def _season_int(v):
+    try:
+        n = int(v)
+        return n if n > 0 else None
+    except Exception:
+        return None
+
+
 def _preserve_progress(old_subs, incoming):
     """把旧配置里的追更进度合并回新订阅。
 
@@ -3235,10 +4162,19 @@ def _preserve_progress(old_subs, incoming):
             s["current_episode"] = prev.get("current_episode") or 0
         # tmdb_id / 自定义路径这类字段前端可能没回传，别丢
         if prev:
+            season_changed = _season_int(prev.get("season")) != _season_int(s.get("season"))
+            if season_changed:
+                # 季号改了：旧季的集数偏移不再适用，清掉避免新季集号被误换算
+                s.pop("season_offset", None)
+                s.pop("offset", None)
             for k in ("tmdb_id", "custom_path", "custom_rename_template", "is_movie",
-                      "tags", "completed_at"):
+                      "tags", "completed_at", "is_pack", "pack_total"):
                 if k not in s and k in prev:
                     s[k] = prev[k]
+            if not season_changed:
+                for k in ("offset", "season_offset"):
+                    if k not in s and prev.get(k) is not None:
+                        s[k] = prev.get(k)
     return incoming
 
 
@@ -3321,8 +4257,391 @@ def api_config():
     # 代理已分层：RSS 用顶层 proxy，TMDB / 海报用 tmdb.proxy（可单独留空回退全局），
     # 两个字段都按提交值保存，不再清理 tmdb.proxy
     save_config(cfg)
-    log("配置已保存", "INFO", "配置")
+    log("配置已保存", "DEBUG", "配置")
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------- 集数偏移自动识别
+#
+# 发布组常把「第4季第24集」同时标成「S01E189」（全系列累计绝对集号）。
+# 订阅里填 season_offset=165 后，parse_episode 会把两种写法归到同一集
+# (第4季, 第24集)。这里负责自动推算这个偏移量：
+#   1) 对照近期 RSS：同一部番同时出现「S04Exx」和更早季号的「S01Eyyy」，
+#      且发布时间相近，差值 yyy - xx 就是候选偏移（多组一致才可信）；
+#   2) 查 TMDB：前 season-1 季的 episode_count 合计，作为独立参考，
+#      与 RSS 推算一致时可信度最高，RSS 没素材时也能单独给出建议。
+# 只返回建议，是否写入订阅由前端确认后带回 /api/subscriptions。
+
+_SEASON_CN_EP_RE = re.compile(
+    r"第\s*(\d{1,2})\s*季\s*[·•・\s|｜:：\-—]*第\s*(\d{1,4})\s*[集话話]")
+_RSS_MEM = {"url": "", "ts": 0.0, "items": []}
+_RSS_MEM_LOCK = threading.Lock()
+
+
+def _explicit_season_episode(text):
+    """只读标题字面写明的 (季, 集)，不回填订阅季号、不做偏移换算。"""
+    t = text or ""
+    m = _RE_SE.search(t)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = _SEASON_CN_EP_RE.search(t)
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    return None, None
+
+
+def _rss_items_cached(cfg, url, ttl=300):
+    """短缓存 RSS 条目，弹窗里反复点「自动识别」不重复抓源。"""
+    now = time.time()
+    with _RSS_MEM_LOCK:
+        if _RSS_MEM["url"] == url and _RSS_MEM["items"] and now - _RSS_MEM["ts"] < ttl:
+            return _RSS_MEM["items"]
+    try:
+        items = parse_items(fetch_rss(url, cfg))
+    except Exception as e:
+        log(f"识别集数偏移时抓取 RSS 失败: {e}", "WARN", "RSS")
+        return []
+    with _RSS_MEM_LOCK:
+        _RSS_MEM.update({"url": url, "ts": time.time(), "items": items})
+    return items
+
+
+def tmdb_season_total(cfg, tmdb_id, before_season):
+    """TMDB 上前 before_season-1 季的集数合计（季 0 特别篇不计）。"""
+    t = cfg.get("tmdb") or {}
+    key = (t.get("api_key") or "").strip()
+    tid = str(tmdb_id or "").strip()
+    if not key or not tid or not isinstance(before_season, int) or before_season < 2:
+        return None
+    lang = t.get("language") or "zh-CN"
+    cache = _load_tmdb_cache()
+    ck = f"seasons:{tid}|{lang}"
+    hit = cache.get(ck)
+    seasons = None
+    if isinstance(hit, dict) and isinstance(hit.get("seasons"), list):
+        if time.time() - float(hit.get("ts") or 0) < 3 * 86400:
+            seasons = hit["seasons"]
+    if seasons is None:
+        try:
+            r = _tmdb_get(cfg, f"https://api.themoviedb.org/3/tv/{tid}",
+                          {"api_key": key, "language": lang})
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            seasons = []
+            for s in (data.get("seasons") or []):
+                try:
+                    sn = int(s.get("season_number") or 0)
+                    ec = int(s.get("episode_count") or 0)
+                except Exception:
+                    continue
+                if sn >= 1 and ec > 0:
+                    seasons.append({"season": sn, "episodes": ec,
+                                    "name": s.get("name") or ""})
+        except Exception as e:
+            log(f"TMDB 季集数查询失败（{tid}）: {e}", "WARN", "TMDB")
+            return None
+        with _tmdb_lock:
+            cache[ck] = {"ts": time.time(), "seasons": seasons}
+            _save_tmdb_cache(cache)
+    total = sum(s["episodes"] for s in seasons if 1 <= s["season"] < before_season)
+    if not total:
+        return None
+    # TMDB 的季划分必须和订阅季号对得上才可信：像「一念永恒」TMDB 只有
+    # 第 1 季（打包了 200 集），拿它当「第4季之前共 200 集」就是错的。
+    if not any(s["season"] >= before_season for s in seasons):
+        return None
+    return {"total": total, "seasons": seasons}
+
+
+def detect_season_offset(cfg, sub, items=None):
+    """推算 sub 的 season_offset，返回候选列表（不落盘）。"""
+    season = _season_int(sub.get("season"))
+    out = {"season": season, "candidates": [], "best": None,
+           "rss_total": 0, "matched": 0, "tmdb": None}
+    if not season or season < 2:
+        return out
+    if items is None:
+        url = build_rss_url(cfg)
+        items = _rss_items_cached(cfg, url) if url else []
+    items = items or []
+    out["rss_total"] = len(items)
+
+    entries = []
+    for it in items:
+        try:
+            if not match_sub(it, sub):
+                continue
+        except Exception:
+            continue
+        se, ep = _explicit_season_episode(it.get("title") or "")
+        if not se or not ep:
+            continue
+        entries.append({"season": se, "episode": ep,
+                        "title": it.get("title") or "",
+                        "pub_ts": int(it.get("pub_ts") or 0)})
+    out["matched"] = len(entries)
+
+    main = [e for e in entries if e["season"] == season]
+    # 累计绝对集号的发布组基本都固定标成 S01Eyyy（如「第4季第24集」= S01E189）；
+    # 其它季号（S02/S03…）先不参与配对，避免把真·旧季集数误算成绝对集号。
+    other = [e for e in entries if e["season"] == 1 and season > 1]
+    window = 7 * 86400  # 两种编号的同一集一般同天/隔天发布，7 天内才算同一批
+    min_offset = 12 * (season - 1)  # 前几季每季至少十来集，太小的差值不合理
+    votes = {}
+    for a in main:
+        for b in other:
+            d = b["episode"] - a["episode"]
+            if d <= 0 or d < min_offset:
+                continue
+            if a["pub_ts"] and b["pub_ts"] and abs(a["pub_ts"] - b["pub_ts"]) > window:
+                continue
+            votes.setdefault(d, []).append({
+                "sub_season": a["season"], "sub_ep": a["episode"],
+                "other_season": b["season"], "other_ep": b["episode"],
+                "sub_title": a["title"], "other_title": b["title"],
+                "gap_hours": round(abs(a["pub_ts"] - b["pub_ts"]) / 3600.0, 1)
+                             if (a["pub_ts"] and b["pub_ts"]) else None,
+            })
+
+    cands = []
+    for d, ps in votes.items():
+        distinct = []
+        seen = set()
+        for p in ps:
+            k = (p["sub_season"], p["sub_ep"], p["other_season"], p["other_ep"])
+            if k not in seen:
+                seen.add(k)
+                distinct.append(p)
+        cands.append({"offset": d, "votes": len(ps), "distinct": len(distinct),
+                      "pairs": distinct[:6], "source": "rss", "tmdb_match": False})
+
+    # TMDB 参考：没手填 tmdb_id 时按标题查一次（只走搜索，不写配置）
+    tid = str(sub.get("tmdb_id") or "").strip()
+    if not tid and not sub.get("is_movie"):
+        try:
+            info = tmdb_lookup(cfg, sub.get("title") or "")
+            tid = str((info or {}).get("id") or "")
+        except Exception:
+            tid = ""
+    if tid and not sub.get("is_movie"):
+        ts = tmdb_season_total(cfg, tid, season)
+        if ts:
+            out["tmdb"] = {"id": tid, "total": ts["total"], "seasons": ts["seasons"]}
+            for c in cands:
+                if c["offset"] == ts["total"]:
+                    c["tmdb_match"] = True
+            if not any(c["offset"] == ts["total"] for c in cands):
+                cands.append({"offset": ts["total"], "votes": 0, "distinct": 0,
+                              "pairs": [], "source": "tmdb", "tmdb_match": True})
+
+    for c in cands:
+        if c["tmdb_match"] and c["votes"]:
+            c["confidence"] = "high"
+        elif c["votes"] >= 2:
+            c["confidence"] = "high"
+        elif c["tmdb_match"]:
+            c["confidence"] = "medium"
+        else:
+            c["confidence"] = "low"
+
+    cands.sort(key=lambda c: (
+        1 if (c["votes"] and c["tmdb_match"]) else 0,
+        c["votes"], 1 if c["tmdb_match"] else 0, c["offset"]), reverse=True)
+    out["candidates"] = cands[:5]
+    out["best"] = cands[0] if cands else None
+    return out
+
+
+@app.route("/api/subscriptions/detect_offset", methods=["POST"])
+def api_detect_offset():
+    data = request.get_json(force=True, silent=True) or {}
+    cfg = load_config()
+    title = (data.get("title") or "").strip()
+    if not title:
+        return jsonify({"ok": False, "error": "先填订阅名称"}), 400
+    match = [str(x).strip() for x in (data.get("match") or []) if str(x).strip()]
+    exclude = [str(x).strip() for x in (data.get("exclude") or []) if str(x).strip()]
+    sub = {
+        "title": title,
+        "season": data.get("season"),
+        "tmdb_id": str(data.get("tmdb_id") or "").strip(),
+        "match": match or [title],
+        "exclude": exclude,
+        "is_movie": bool(data.get("is_movie")),
+    }
+    if not _season_int(sub["season"]) or _season_int(sub["season"]) < 2:
+        return jsonify({"ok": True, "season": None, "candidates": [], "best": None,
+                        "rss_total": 0, "matched": 0, "tmdb": None,
+                        "note": "第 1 季或未填季号时不需要集数偏移"})
+    try:
+        res = detect_season_offset(cfg, sub)
+    except Exception as e:
+        log(f"集数偏移识别失败: {e}", "WARN", "订阅")
+        return jsonify({"ok": False, "error": str(e)}), 500
+    res["ok"] = True
+    return jsonify(res)
+
+
+def _sub_sig(s):
+    keys = ("enable", "is_movie", "season", "start_episode", "season_offset",
+            "tmdb_id", "match", "exclude", "custom_path", "tags", "only_new", "is_pack")
+    return json.dumps({k: (s or {}).get(k) for k in keys},
+                      ensure_ascii=False, sort_keys=True, default=str)
+
+
+def _sub_log_label(s, pack_total=None):
+    """订阅日志里的简短标签：「名称」：第 4 季 · 整季合集（全 12 集）/ 电影。"""
+    title = str((s or {}).get("title") or "未命名").strip() or "未命名"
+    tail = []
+    if (s or {}).get("is_movie"):
+        tail.append("电影")
+    else:
+        season = _season_int((s or {}).get("season"))
+        if season:
+            tail.append(f"第 {season} 季")
+        try:
+            pt = int(pack_total)
+        except Exception:
+            pt = 0
+        if 1 <= pt <= 9999:
+            tail.append(f"整季合集（全 {pt} 集）")
+    return f"「{title}」" + ("：" + " · ".join(tail) if tail else "")
+
+
+def _sub_season_matches(s, season):
+    rs = _season_int(season)
+    ss = _season_int((s or {}).get("season"))
+    return not (rs and ss and rs != ss)
+
+
+def _mark_pack_sub_completed(sub_title, season=None, total=None, note=""):
+    """整季合集下完并重命名完成后，把对应订阅标为已完结并自动停用。
+
+    只匹配非电影订阅；季号两边都有时必须一致，避免把同名的其它季误标完成。
+    返回是否真的改了配置。
+    """
+    try:
+        key = _norm_sub_title(sub_title)
+        if not key or key == _norm_sub_title("手动合集"):
+            return False
+        cfg = load_config()
+        changed = False
+        for s in (cfg.get("subscriptions") or []):
+            if not isinstance(s, dict) or s.get("is_movie"):
+                continue
+            if _norm_sub_title(s.get("title")) != key:
+                continue
+            if not _sub_season_matches(s, season):
+                continue
+            if s.get("completed_at") and s.get("enable") is False and s.get("is_pack") is True:
+                continue
+            s["completed_at"] = s.get("completed_at") or int(time.time())
+            s["enable"] = False
+            s["is_pack"] = True
+            try:
+                pt = int(total) if total not in (None, "") else 0
+            except Exception:
+                pt = 0
+            if pt > 0 and not s.get("pack_total"):
+                s["pack_total"] = pt
+            changed = True
+            log(f"合集下载完成，订阅已完结{_sub_log_label(s, s.get('pack_total'))}",
+                "INFO", "订阅")
+        if changed:
+            save_config(cfg)
+        return changed
+    except Exception as e:
+        log(f"标记合集订阅完成失败: {e}", "WARN", "订阅")
+        return False
+
+
+def reconcile_pack_completions():
+    """启动时补标历史合集：旧版本只做了重命名，没有把订阅改成已完结。"""
+    try:
+        conn = db_conn()
+        try:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT * FROM batch_rename WHERE done=1 ORDER BY ts ASC"
+            ).fetchall()]
+        finally:
+            conn.close()
+    except Exception as e:
+        log(f"读取合集完成记录失败: {e}", "WARN", "订阅")
+        return 0
+    marked = 0
+    for row in rows:
+        sub_title = str(row.get("sub_title") or "").strip()
+        note = str(row.get("note") or "")
+        # 手动添加的合集没有对应订阅；找不到 qB 任务的「跳过」记录不算下完
+        if not sub_title or sub_title.startswith("手动合集"):
+            continue
+        if "任务不存在" in note or "跳过" in note:
+            continue
+        if not note and row.get("tries"):
+            continue
+        total = None
+        m = re.search(r"改名\s*(\d+)\s*个", note)
+        if m:
+            try:
+                total = int(m.group(1)) or None
+            except Exception:
+                total = None
+        if _mark_pack_sub_completed(sub_title, row.get("season"), total=total):
+            marked += 1
+    return marked
+
+
+def _log_sub_changes(old_subs, new_subs, event=None):
+    """只把订阅的增 / 改 / 删写成用户看得懂的一行日志，未变化不记。"""
+    old = [s for s in (old_subs or []) if isinstance(s, dict)]
+    new = [s for s in (new_subs or []) if isinstance(s, dict)]
+    ev = event if isinstance(event, dict) else None
+    if ev and ev.get("type") in ("add", "update", "delete"):
+        typ = ev.get("type")
+        title = str(ev.get("title") or "").strip()
+        if typ == "add":
+            hit = next((s for s in new if _norm_sub_title(s.get("title")) == _norm_sub_title(title)), None)
+            log("添加订阅" + _sub_log_label(hit or {"title": title}, ev.get("pack_total")), "INFO", "订阅")
+            return
+        if typ == "update":
+            hit = next((s for s in new if _norm_sub_title(s.get("title")) == _norm_sub_title(title)), None)
+            label = _sub_log_label(hit or {"title": title}, ev.get("pack_total"))
+            old_title = str(ev.get("old_title") or "").strip()
+            if old_title and old_title != (title or "未命名"):
+                log(f"修改订阅「{old_title}」→{label}", "INFO", "订阅")
+            else:
+                log("修改订阅" + label, "INFO", "订阅")
+            return
+        log(f"删除订阅「{title or '未命名'}」", "INFO", "订阅")
+        return
+
+    # 没有明确操作来源（如设置页整份保存 / 导入）：按标题对比出变化
+    old_map = {_norm_sub_title(s.get("title")): s for s in old if s.get("title")}
+    new_map = {_norm_sub_title(s.get("title")): s for s in new if s.get("title")}
+    added = [new_map[k] for k in new_map if k not in old_map]
+    removed = [old_map[k] for k in old_map if k not in new_map]
+    changed = [new_map[k] for k in new_map if k in old_map
+               and _sub_sig(new_map[k]) != _sub_sig(old_map[k])]
+    n = len(added) + len(removed) + len(changed)
+    if n == 0:
+        return
+    if n == 1:
+        if added:
+            log("添加订阅" + _sub_log_label(added[0]), "INFO", "订阅")
+        elif removed:
+            log(f"删除订阅「{removed[0].get('title') or '未命名'}」", "INFO", "订阅")
+        else:
+            log("修改订阅" + _sub_log_label(changed[0]), "INFO", "订阅")
+        return
+    bits = []
+    if added:
+        bits.append(f"新增 {len(added)} 个")
+    if changed:
+        bits.append(f"修改 {len(changed)} 个")
+    if removed:
+        bits.append(f"删除 {len(removed)} 个")
+    log("订阅更新：" + "，".join(bits) + f"（共 {len(new)} 个）", "INFO", "订阅")
 
 
 @app.route("/api/subscriptions", methods=["POST"])
@@ -3351,16 +4670,41 @@ def api_subs():
         }), 400
     cfg["subscriptions"] = _fill_tmdb_ids(cfg, _preserve_progress(current, incoming))
     save_config(cfg)
-    log(f"订阅已保存（共 {len(cfg['subscriptions'])} 个）", "INFO", "订阅")
-    return jsonify({"ok": True, "count": len(cfg["subscriptions"])})
+    _log_sub_changes(current, cfg["subscriptions"], data.get("event"))
+
+    # 新增 / 修改了启用中的订阅：立刻跑一轮检查，不用等下一个 15 分钟定时
+    old_map = {_norm_sub_title(s.get("title")): s for s in (current or []) if isinstance(s, dict) and s.get("title")}
+    new_map = {_norm_sub_title(s.get("title")): s for s in cfg["subscriptions"] if isinstance(s, dict) and s.get("title")}
+    added = [new_map[k] for k in new_map if k not in old_map]
+    changed = [new_map[k] for k in new_map if k in old_map and _sub_sig(new_map[k]) != _sub_sig(old_map[k])]
+    need_check = any(s.get("enable", True) for s in added + changed)
+    run_seq = None
+    if need_check:
+        run_seq = start_run_async()
+        if run_seq is not None:
+            log("订阅已更新，立即检查并开始下载", "DEBUG", "调度")
+        else:
+            log("订阅已更新，已排队等当前检查结束后立即再查一轮", "DEBUG", "调度")
+    return jsonify({
+        "ok": True,
+        "count": len(cfg["subscriptions"]),
+        "run_started": run_seq is not None,
+        "run_seq": run_seq if run_seq is not None else _run_seq,
+    })
 
 
 @app.route("/api/run", methods=["POST"])
 def api_run():
     force = bool((request.get_json(force=True, silent=True) or {}).get("force"))
-    log("手动触发执行" + ("（强制）" if force else ""), "INFO", "调度")
-    threading.Thread(target=run_once, kwargs={"force": force}, daemon=True, name="run").start()
-    return jsonify({"ok": True, "msg": "已开始执行"})
+    log("手动检查订阅" + ("（强制重推）" if force else ""), "INFO", "调度")
+    started = start_run_async(force=force) is not None
+    return jsonify({"ok": True, "msg": "已开始执行" if started else "已有检查在进行，已排队", "started": started})
+
+
+@app.route("/api/run_state")
+def api_run_state():
+    """轻量检查状态：前端保存订阅后轮询，等立即检查完成再刷新首页/下载中。"""
+    return jsonify({"ok": True, "running": _running, "run_seq": _run_seq, "last_run": _last_run})
 
 
 @app.route("/api/tmdb/search")
@@ -3707,8 +5051,13 @@ def guess_manual_title(torrent_name, custom=""):
     return s or guess or t
 
 
-def _manual_path(cfg, sub_like, item_like, tmdb_info, save_path_input):
-    """手动链接的保存路径：填了就用（支持模板），留空按电影 / 合集默认规则。"""
+def _manual_path(cfg, sub_like, item_like, tmdb_info, save_path_input, season=None):
+    """手动链接的保存路径：填了就用（支持模板），留空按电影 / 合集默认规则。
+
+    合集：用番剧路径模板算出「番剧根目录」（如 /Media/Anime/镇魂街 {tmdb-70923}），
+    qB 会先把原始种子目录下到里面，等下载完成批量重命名时再把根目录改成
+    Season XX（如 Season 01），和订阅单集落在同一套 Emby 番剧目录结构下。
+    """
     if save_path_input:
         if "${" in save_path_input:
             ctx = build_template_ctx(sub_like, item_like, None, None, tmdb_info or {})
@@ -3718,6 +5067,10 @@ def _manual_path(cfg, sub_like, item_like, tmdb_info, save_path_input):
         p = resolve_save_path(cfg, sub_like, item_like, None, None, tmdb_info or {})
         if p:
             return p
+    else:
+        p = resolve_save_path(cfg, sub_like, item_like, season, None, tmdb_info or {})
+        if p:
+            return compute_series_root(p)
     return ((cfg.get("qbittorrent") or {}).get("save_path") or "/Media/Anime").strip().rstrip("/")
 
 
@@ -3763,6 +5116,17 @@ def _manual_cache_get(token):
             _MANUAL_CACHE.pop(token, None)
             return None
         return dict(v)
+
+
+def _manual_cache_drop(tokens):
+    """立刻丢弃指定的暂存 torrent（内存缓存），返回实际删掉的条数。"""
+    n = 0
+    with _manual_cache_lock:
+        for t in tokens or []:
+            t = str(t or "").strip()
+            if t and _MANUAL_CACHE.pop(t, None) is not None:
+                n += 1
+    return n
 
 
 def _manual_collect_links(raw):
@@ -3937,6 +5301,13 @@ def api_manual_parse():
         guess_title = cands[0] if cands else "未命名"
         tmdb_info = _manual_tmdb_lookup(cfg, cands[:3], tk) if tmdb_on else None
         title = (tmdb_info or {}).get("name") or guess_title
+        season = detect_season(title, tname) if kind == "collection" else None
+        if kind == "collection":
+            # 默认分组标签：去掉标题里的季号，优先沿用同系列已有任务的标签
+            dt = strip_season_title(title) or title
+            default_tag = existing_group_tag_for(dt) or dt
+        else:
+            default_tag = title
         existing = None
         if qb_ok:
             t = _find_qb_task(tasks, ih, tname)
@@ -3954,6 +5325,8 @@ def api_manual_parse():
             "ext": meta.get("ext") or ".mkv",
             "kind": kind,
             "title": title,
+            "season": season,
+            "default_tag": default_tag,
             "guess_title": guess_title,
             "candidates": cands[:4],
             "tmdb_id": str((tmdb_info or {}).get("id") or ""),
@@ -3984,6 +5357,21 @@ def api_manual_parse():
         "qb_ok": qb_ok,
         "qb_error": qb_err,
     })
+
+
+@app.route("/api/manual/cancel", methods=["POST"])
+def api_manual_cancel():
+    """确认页返回 / 关闭弹窗时释放暂存在内存里的 .torrent 字节。
+
+    只清 _MANUAL_CACHE 内存缓存，不碰 qBittorrent 和磁盘；就算没调用，
+    这些字节也会在 30 分钟后自动过期。
+    """
+    data = request.get_json(force=True, silent=True) or {}
+    raw = data.get("tokens")
+    if not isinstance(raw, list):
+        raw = [data.get("token")]
+    toks = [str(x or "").strip() for x in raw if str(x or "").strip()][:100]
+    return jsonify({"ok": True, "removed": _manual_cache_drop(toks)})
 
 
 @app.route("/api/manual/add", methods=["POST"])
@@ -4123,9 +5511,24 @@ def api_manual_add():
             sub_like = {"title": title, "is_movie": False}
             sub_label = "手动合集"
 
+        # 季号：多季合集可用同一标签分组，季号从用户填的名称 / 种子名里识别后入库
+        season = detect_season(title, tname) if kind == "collection" else None
+        # 干净片名：剥掉名称里的季号（「镇魂街 第二季」→「镇魂街」），
+        # 用于无 TMDB 时的目录名 / 默认分组标签，避免多季被拆成两组
+        clean_title = (strip_season_title(title) if kind == "collection" else title) or title
+        if kind == "collection":
+            sub_like["title"] = clean_title
         target_path = _manual_path(cfg, sub_like, {"title": tname},
-                                   tmdb_info or {}, save_path_input)
-        tags = tags_override or (qb_conf.get("tags") or "").strip()
+                                   tmdb_info or {}, save_path_input, season)
+        # 标签：自己填了就用它；没填默认用干净片名，并优先沿用同系列已有任务的标签，
+        # 这样多季合集即使名称带季号、或第一季用过自定义标签，留空也能归到同一组
+        if tags_override:
+            tags = tags_override
+        else:
+            reuse_tag = existing_group_tag_for(clean_title) if kind == "collection" else ""
+            tags = reuse_tag or clean_title
+        first_tag = [x.strip() for x in tags.split(",") if x.strip()][:1]
+        group_tag = first_tag[0] if first_tag else ""
         category = (qb_conf.get("category") or "").strip()
         try:
             ok, msg, hashes = qb.add(
@@ -4140,9 +5543,12 @@ def api_manual_add():
             ok, msg, hashes = False, str(e), []
         if not ok:
             r["msg"] = msg or "qBittorrent 添加失败"
-            log(f"{sub_label}添加失败 [{title}] {msg}", "ERROR", "推送")
+            log(f"添加失败「{title}」：{_brief_err(msg)}", "ERROR", "推送")
             results.append(r)
             continue
+        # 推送成功：解析阶段暂存的 .torrent 字节已用完，立刻从内存清掉
+        if w.get("token"):
+            _manual_cache_drop([w["token"]])
 
         existed = bool(getattr(qb, "add_duplicate", False))
         resumed = bool(getattr(qb, "add_resumed", False))
@@ -4150,6 +5556,14 @@ def api_manual_add():
 
         h0 = hashes[0] if hashes else ""
         guid = "manual:" + (h0 or hashlib.md5(link.encode("utf-8")).hexdigest())
+        # 展示元数据（标签 / 干净标题 / 类型 / 季号）跟着 qB hash 存一份，
+        # 下载页按标签分组、组内按季排序、卡片显示干净片名都靠它。
+        meta_hash = h0 or ((existing or {}).get("hash") or "")
+        if meta_hash:
+            try:
+                save_task_meta(meta_hash, group_tag, title, kind, season)
+            except Exception:
+                pass
         # 已存在的任务不再重复记一条历史，避免下载页出现重复记录
         if not existed:
             try:
@@ -4176,10 +5590,10 @@ def api_manual_add():
             elif kind == "collection" and auto_rename:
                 try:
                     queue_batch_rename(
-                        h0 or None, tname, sub_label, title,
+                        h0 or None, tname, sub_label, clean_title,
                         str((tmdb_info or {}).get("id") or ""),
                         (tmdb_info or {}).get("first_air_date") or "",
-                        target_path,
+                        target_path, season,
                     )
                     batch_rename = True
                 except Exception:
@@ -4202,13 +5616,16 @@ def api_manual_add():
             "existed": existed,
             "resumed": resumed,
             "kind": kind,
+            "season": season,
+            "tags": tags,
         })
         if refreshed:
-            log(f"原直链已过期，已自动用当前 RSS 的最新直链刷新后添加（tid {dlv2_tid(link)}）", "INFO", "手动")
+            log(f"原直链过期，已用最新 RSS 直链重取（tid {dlv2_tid(link)}）", "DEBUG", "手动")
+        kind_txt = "电影" if kind == "movie" else "合集"
         if existed:
-            log(f"{sub_label}已在 qBittorrent 中，未重复添加 [{title}]：{msg}", "INFO", "推送")
+            log(f"未重复添加「{title}」：qBittorrent 已有此任务", "INFO", "推送")
         else:
-            log(f"{sub_label}已推送 [{title}] {tname[:60]} → {target_path}", "INFO", "推送")
+            log(f"添加{kind_txt}「{title}」→ {target_path}", "INFO", "推送")
         results.append(r)
 
     failed = len(results) - ok_count
@@ -4271,8 +5688,11 @@ def api_preview():
 
         passed, why = pass_filter(it, flt)
         guess = suggest_sub_title(it["title"])
-        _, season, episode = parse_episode(it["title"])
+        # 预览解析也带上命中的订阅：这样 season / offset / season_offset
+        # 才能生效（例如发布组用 S01E189 绝对集号时也能显示成第4季第24集）。
+        _, season, episode = parse_episode(it["title"], hit)
         is_movie = guess_is_movie(it["title"], it.get("category") or "")
+        pack = detect_season_pack(it["title"])
         done = is_downloaded(it["guid"])
         out.append({
             "title": it["title"],
@@ -4294,6 +5714,8 @@ def api_preview():
             "suggest": guess,
             "season": season,
             "episode": episode,
+            "is_pack": bool(pack),
+            "pack_total": (pack or {}).get("total"),
             "link": it["dl_url"][:80] + "..." if it["dl_url"] else "",
         })
         if hit is None:
@@ -4307,23 +5729,97 @@ def api_preview():
                     "item_idx": len(out) - 1,
                     "season": season or None,
                     "is_movie": is_movie,
+                    "is_pack": bool(pack),
+                    "pack_total": (pack or {}).get("total"),
                 }
             g["count"] += 1
             if it["free"]:
                 g["free"] += 1
             if g.get("season") is None and season:
                 g["season"] = season
-            if is_movie:
-                g["is_movie"] = True
+            # 电影/合集标记只跟代表条目（item_idx，点「订阅」用的那条）走，
+            # 同系列里混入一条电影/合集不会把整个分组标成电影。
 
     suggestions = sorted(groups.values(), key=lambda g: (-g["count"], g["title"]))[:24]
-    return jsonify({
+    resp = jsonify({
         "ok": True,
         "total": len(items),
         "items": out,
         "suggestions": suggestions,
         "fetched_at": time.strftime("%H:%M:%S"),
     })
+    # RSS 预览每分钟都变，禁止浏览器/代理缓存，避免刷新后还是旧建议名
+    resp.headers["Cache-Control"] = "no-store, max-age=0"
+    return resp
+
+
+POSTER_CACHE_DIR = os.path.join(DATA_DIR, "poster_cache")
+POSTER_CACHE_MAX = 400          # 最多缓存 400 张，超了删最旧的
+POSTER_FETCH_GAP = 0.25         # 两次上游取图的最小间隔（秒）
+_poster_lock = threading.Lock() # 上游取图串行化：一次只放一个请求出去
+_poster_last_fetch = 0.0
+
+
+def _poster_cache_path(p):
+    ext = os.path.splitext(p)[1].lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".gif"):
+        ext = ".jpg"
+    return os.path.join(POSTER_CACHE_DIR, hashlib.sha1(p.encode("utf-8")).hexdigest() + ext)
+
+
+def _poster_mimetype(p):
+    ext = os.path.splitext(p)[1].lower()
+    return {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+        ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
+    }.get(ext, "image/jpeg")
+
+
+def _poster_read_cache(p):
+    try:
+        with open(_poster_cache_path(p), "rb") as f:
+            data = f.read()
+        if data:
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _poster_write_cache(p, data):
+    try:
+        ensure_data_dir()
+        os.makedirs(POSTER_CACHE_DIR, exist_ok=True)
+        fp = _poster_cache_path(p)
+        tmp = fp + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, fp)
+        names = [os.path.join(POSTER_CACHE_DIR, n) for n in os.listdir(POSTER_CACHE_DIR)]
+        if len(names) > POSTER_CACHE_MAX:
+            names.sort(key=lambda x: os.path.getmtime(x))
+            for old in names[:len(names) - POSTER_CACHE_MAX]:
+                try:
+                    os.remove(old)
+                except Exception:
+                    pass
+    except Exception as e:
+        log(f"海报缓存写入失败: {e}", "WARN", "TMDB")
+
+
+def _poster_response(data, p, cache_state="hit"):
+    etag = '"' + hashlib.sha1(data).hexdigest()[:16] + '"'
+    inm = request.headers.get("If-None-Match") or ""
+    if etag in inm:
+        resp = Response(status=304)
+    else:
+        resp = Response(data, mimetype=_poster_mimetype(p))
+    # 海报路径固定后内容不会变：长缓存 + immutable，刷新/重开页面不再重新校验下载；
+    # 仍保留 ETag 兼容会主动校验的客户端（命中返回 304，不走 TMDB）。
+    resp.headers["Cache-Control"] = "public, max-age=2592000, immutable"
+    resp.headers["ETag"] = etag
+    resp.headers["X-Poster-Cache"] = cache_state
+    return resp
 
 
 @app.route("/api/img")
@@ -4333,7 +5829,14 @@ def api_img():
     国内浏览器直连 image.tmdb.org 经常超时，这里由服务端（可走 TMDB 代理）
     去取图片，浏览器只连 7788 一个地址。p 只允许 /t/p/ 开头的相对路径，
     防止被拿去当任意 URL 的跳板。
+
+    代理并发能力有限：页面一次会加载很多张海报，同时放出去容易集体超时。
+    这里做了三层保护：
+      1. 本地磁盘缓存（DATA_DIR/poster_cache），取过的海报不再请求上游；
+      2. 上游请求全局串行 + 最小间隔 0.25s，同一张图并发时后到的直接等锁后读缓存；
+      3. 超时/5xx 自动重试 2 次，仍失败才返回 502。
     """
+    global _poster_last_fetch
     p = (request.args.get("p") or "").strip()
     # 前端有时会把整条 tmdb 图片 URL 传过来，这里削成相对路径再校验
     if p.startswith("http"):
@@ -4342,18 +5845,39 @@ def api_img():
         p = p.split("?", 1)[0]
     if not p.startswith("/t/p/") or ".." in p:
         return Response("bad path", 400)
+    cached = _poster_read_cache(p)
+    if cached:
+        return _poster_response(cached, p, "hit")
     cfg = load_config()
-    sess = _tmdb_session(cfg)
-    try:
-        r = sess.get("https://image.tmdb.org" + p, timeout=25)
-    except Exception as e:
-        log(f"海报代理失败: {e}", "WARN", "TMDB")
-        return Response("", 502)
-    if r.status_code != 200:
-        return Response("", r.status_code)
-    resp = Response(r.content, mimetype=r.headers.get("Content-Type") or "image/jpeg")
-    resp.headers["Cache-Control"] = "public, max-age=604800"
-    return resp
+    with _poster_lock:
+        # 等锁期间可能已有别的请求把同一张图取回来了
+        cached = _poster_read_cache(p)
+        if cached:
+            return _poster_response(cached, p, "hit")
+        last_status = None
+        for attempt in range(3):
+            gap = POSTER_FETCH_GAP - (time.time() - _poster_last_fetch)
+            if gap > 0:
+                time.sleep(gap)
+            _poster_last_fetch = time.time()
+            try:
+                r = _tmdb_session(cfg).get("https://image.tmdb.org" + p, timeout=12)
+            except Exception as e:
+                last_status = None
+                if attempt < 2:
+                    time.sleep(0.8 * (attempt + 1))
+                    continue
+                log(f"海报代理失败: {e}", "WARN", "TMDB")
+                return Response("", 502)
+            if r.status_code == 200 and r.content:
+                _poster_write_cache(p, r.content)
+                return _poster_response(r.content, p, "miss")
+            last_status = r.status_code
+            if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            return Response("", r.status_code)
+        return Response("", last_status or 502)
 
 
 @app.route("/api/home")
@@ -4363,14 +5887,24 @@ def api_home():
     subs = cfg.get("subscriptions") or []
 
     downloading = seeding = 0
+    # 不能再用 `"dl" in state`：qB 的普通下载状态是 "downloading"，里面并没有 "dl"，
+    # 之前会漏掉正在正常下载的任务（只有 stalledDL/queuedDL 等带 dl 的才被算进去）。
+    dl_states = {
+        "downloading", "stalleddl", "queueddl", "metadl", "forcedmetadl",
+        "checkingdl", "forceddl", "allocating", "pauseddl", "stoppeddl",
+    }
+    up_states = {
+        "uploading", "stalledup", "queuedup", "forcedup",
+        "checkingup", "pausedup", "stoppedup",
+    }
     try:
         qb = QB(cfg.get("qbittorrent") or {})
         qb.connect()
         for t in qb.list_info():
             state = (t.get("state") or "").lower()
-            if "dl" in state or state in ("metadl", "checkingdl", "forceddl"):
+            if state in dl_states:
                 downloading += 1
-            elif "up" in state or state in ("forcedup", "checkingup"):
+            elif state in up_states:
                 seeding += 1
     except Exception:
         pass
@@ -4389,6 +5923,8 @@ def api_home():
             "vote": round(float(info.get("vote") or 0), 1),
             "enable": s.get("enable", True),
             "is_movie": bool(s.get("is_movie")) or info.get("kind") == "movie",
+            "is_pack": bool(s.get("is_pack")),
+            "pack_total": s.get("pack_total"),
             "tmdb_kind": info.get("kind") or ("movie" if s.get("is_movie") else "tv"),
             "completed_at": s.get("completed_at") or 0,
         })
@@ -4430,6 +5966,7 @@ def api_status():
         "ok": True,
         "last_run": _last_run,
         "running": _running,
+        "run_seq": _run_seq,
         "log": _legacy_log_lines(80),
         "subs_count": len([s for s in (cfg.get("subscriptions") or []) if s.get("enable", True)]),
         "history": recent_history(50),
@@ -4443,6 +5980,36 @@ def api_status():
     except Exception as e:
         st["qb"] = {"ok": False, "msg": str(e)}
     return jsonify(st)
+
+
+def manual_collection_hashes():
+    """手动添加的合集种子 hash 集合（小写），下载页据此给任务标「合集」。
+    来源两处：
+      - downloaded 表：手动添加时 guid = 'manual:<hash>'、sub_title 以「手动合集」开头；
+      - batch_rename 表：合集批量重命名队列里的 hash（覆盖旧记录 / 关闭自动重命名的情况）。
+    """
+    out = set()
+    try:
+        conn = db_conn()
+        try:
+            for r in conn.execute(
+                "SELECT guid FROM downloaded "
+                "WHERE guid LIKE 'manual:%' AND sub_title LIKE '手动合集%'"
+            ):
+                h = str(r["guid"] or "")[7:].strip().lower()
+                if len(h) == 40:
+                    out.add(h)
+            for r in conn.execute(
+                "SELECT hash FROM batch_rename WHERE hash IS NOT NULL AND hash != ''"
+            ):
+                h = str(r["hash"] or "").strip().lower()
+                if len(h) == 40:
+                    out.add(h)
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
 
 
 @app.route("/api/torrents")
@@ -4462,6 +6029,8 @@ def api_torrents():
     except Exception as e:
         return jsonify({"ok": False, "msg": f"qBittorrent 连接失败: {e}", "items": []})
 
+    col_hashes = manual_collection_hashes()
+    meta_map = task_meta_map()
     items = []
     for t in raw:
         if not isinstance(t, dict):
@@ -4477,16 +6046,100 @@ def api_torrents():
             tag_list = [str(x).strip() for x in tags if str(x).strip()]
         else:
             tag_list = []
+        h = str(t.get("hash") or "")
+        hl = h.strip().lower()
+        m = meta_map.get(hl) or {}
+        manual_kind = str(m.get("kind") or "")
+        manual_title = str(m.get("title") or "")
+        is_coll = hl in col_hashes or manual_kind == "collection"
+        season = m.get("season")
+        if not isinstance(season, int) or season <= 0:
+            season = None
+        episode = None
+        if is_coll:
+            if season is None:
+                season = detect_season(manual_title, t.get("name") or "")
+        elif manual_kind != "movie":
+            # 订阅单集：从种子名解析季号 / 集号（手动任务 season 缺失时也用文件名兜底）
+            s2, e2 = detect_episode(t.get("name") or "")
+            if season is None and s2:
+                season = s2
+            # 显示名省掉了第 1 季季号（「遮天 第194集」）：没写季号但有集号时按第 1 季归
+            if season is None and e2 is not None:
+                season = 1
+            episode = e2
         items.append({
-            "hash": t.get("hash") or "",
+            "hash": h,
             "name": t.get("name") or "",
             "state": t.get("state") or "",
             "progress": round(prog, 1),
             "completed": int(t.get("completed") or 0),
             "size": int(t.get("size") or t.get("total_size") or 0),
             "tagList": tag_list,
+            "group_tag": str(m.get("tag") or ""),
+            "manual_title": manual_title,
+            "manual_kind": manual_kind,
+            "season": season,
+            "episode": episode,
+            "is_collection": is_coll,
         })
     return jsonify({"ok": True, "items": items, "now": time.time()})
+
+
+@app.route("/api/torrents/action", methods=["POST"])
+def api_torrents_action():
+    """单个下载任务操作：暂停 / 继续 / 删除（可选同时删除文件并清理记录）。"""
+    data = request.get_json(silent=True) or {}
+    h = str(data.get("hash") or "").strip()
+    act = str(data.get("action") or "").strip().lower()
+    if not h:
+        return jsonify({"ok": False, "msg": "缺少任务 hash"}), 400
+    if act not in ("pause", "resume", "delete"):
+        return jsonify({"ok": False, "msg": "未知操作"}), 400
+    cfg = load_config()
+    qb = QB(cfg.get("qbittorrent") or {})
+    if not qb.api_key:
+        return jsonify({"ok": False, "msg": "未配置 qBittorrent API Key"}), 400
+
+    task = qb.torrent(h)
+    tname = str((task or {}).get("name") or "").strip()
+    label = (tname[:60] + "…") if len(tname) > 60 else tname
+
+    if act == "pause":
+        ok, msg = qb.stop(h)
+        if not ok:
+            return jsonify({"ok": False, "msg": f"暂停失败: {msg}"}), 502
+        log(f"暂停下载「{label or h[:8]}」", "INFO", "下载记录")
+        return jsonify({"ok": True, "msg": "已暂停下载"})
+
+    if act == "resume":
+        ok, msg = qb.start(h)
+        if not ok:
+            return jsonify({"ok": False, "msg": f"继续下载失败: {msg}"}), 502
+        log(f"继续下载「{label or h[:8]}」", "INFO", "下载记录")
+        return jsonify({"ok": True, "msg": "已继续下载"})
+
+    delete_files = bool(data.get("deleteFiles"))
+    ok, msg = qb.delete(h, delete_files=delete_files)
+    if not ok:
+        return jsonify({"ok": False, "msg": f"删除失败: {msg}"}), 502
+    info = purge_torrent_records(h, task=task)
+    log(f"删除{'任务和文件' if delete_files else '任务（保留文件）'}"
+        + (f"「{label}」" if label else "")
+        + (f"，清理 {info['records']} 条去重记录" if info.get("records") else "")
+        + (f"，恢复订阅「{'、'.join(info['resumed'])}」" if info.get("resumed") else ""),
+        "INFO", "下载记录")
+    resp_msg = "已删除任务和文件" if delete_files else "已删除任务（保留文件）"
+    if info.get("resumed"):
+        resp_msg += "，订阅已恢复，可重新下载"
+    elif info.get("records"):
+        resp_msg += "，以后仍可重新下载"
+    return jsonify({
+        "ok": True,
+        "msg": resp_msg,
+        "deleted_records": info.get("records", 0),
+        "resumed": info.get("resumed", []),
+    })
 
 
 def _logs_select(args):
