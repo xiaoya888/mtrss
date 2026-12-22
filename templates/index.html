@@ -657,10 +657,15 @@
   /* 多条 RSS 源编辑列表 */
   .rss-src-list{display:flex; flex-direction:column; gap:10px}
   .rss-src-row{border:1px solid var(--app-border); border-radius:12px; background:var(--fill-lighter);
-    padding:10px 11px; display:flex; flex-direction:column; gap:8px; transition:border-color .16s}
+    padding:8px 9px; display:flex; flex-direction:row; align-items:center; gap:8px; transition:border-color .16s}
   .rss-src-row:focus-within{border-color:var(--app-border-hover)}
-  .rss-src-top{display:flex; align-items:center; gap:8px}
-  .rss-src-name{flex:1; min-width:0; font-weight:600}
+  .rss-src-name{flex:0 0 132px; width:132px; min-width:0; font-weight:600; padding:8px 10px}
+  .rss-src-affix{flex:1 1 auto; min-width:0}
+  .rss-src-affix input{width:100%; min-width:0}
+  @media(max-width:560px){
+    .rss-src-name{flex-basis:88px; width:88px; padding:8px 8px}
+    .rss-src-row{gap:6px; padding:7px 7px}
+  }
   .rss-src-del{flex:none; width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center;
     border-radius:8px; color:var(--dim); background:transparent; border:1px solid transparent; box-shadow:none}
   .rss-src-del svg{width:14px; height:14px; display:block}
@@ -3410,11 +3415,8 @@ function rssSourceRowHtml(s){
   const name = s && s.name ? String(s.name) : '';
   const url = s && s.url ? String(s.url) : '';
   return `<div class="rss-src-row" data-rss-row>
-    <div class="rss-src-top">
-      <input type="text" class="rss-src-name" placeholder="名称（如 M-Team 动画）" value="${esc(name)}" autocomplete="off" spellcheck="false">
-      <button type="button" class="rss-src-del" onclick="removeRssSourceRow(this)" title="删除此 RSS 源" aria-label="删除此 RSS 源">${RSS_ICO_DEL}</button>
-    </div>
-    <div class="input-affix">
+    <input type="text" class="rss-src-name" placeholder="名称（如 M-Team 动画）" value="${esc(name)}" autocomplete="off" spellcheck="false">
+    <div class="input-affix rss-src-affix">
       <input type="password" class="mono rss-src-url" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." value="${esc(url)}" autocomplete="off" spellcheck="false">
       <div class="input-affix-btns">
         <button type="button" class="affix-btn" onclick="toggleRssMask(this)" title="显示 / 隐藏链接" aria-label="显示或隐藏 RSS 链接" aria-pressed="false">${RSS_ICO_EYE}</button>
@@ -3423,6 +3425,7 @@ function rssSourceRowHtml(s){
         </button>
       </div>
     </div>
+    <button type="button" class="rss-src-del" onclick="removeRssSourceRow(this)" title="删除此 RSS 源" aria-label="删除此 RSS 源">${RSS_ICO_DEL}</button>
   </div>`;
 }
 
