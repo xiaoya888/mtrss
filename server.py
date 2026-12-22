@@ -1598,6 +1598,9 @@ def purge_torrent_records(hash_, task=None):
             if not s.get("completed_at"):
                 continue
             s.pop("completed_at", None)
+            s.pop("auto_ended", None)
+            s.pop("final_episode", None)
+            s.pop("ended_ignored", None)
             s["enable"] = True
             changed = True
             out["resumed"].append(st)
@@ -2416,6 +2419,8 @@ def render_rename_name(cfg, sub, item, season, episode, tmdb, ext=".mkv"):
 # ---------------------------------------------------------------- TMDB
 
 TMDB_CACHE_PATH = os.path.join(DATA_DIR, "tmdb_cache.json")
+# 详情缓存（完结状态 / 各季集数）有效期：过期后重新拉取，才能及时发现作品完结或续订
+TMDB_DETAIL_TTL = 6 * 3600
 _tmdb_cache = None
 _tmdb_lock = threading.Lock()
 
@@ -2501,7 +2506,7 @@ def _tmdb_item(it, kind):
     date = it.get("first_air_date") or it.get("release_date") or ""
     pid = it.get("id")
     poster = it.get("poster_path")
-    return {
+    out = {
         "id": pid,
         "name": it.get("name") or it.get("title") or "",
         "original_name": it.get("original_name") or it.get("original_title") or "",
@@ -2514,6 +2519,46 @@ def _tmdb_item(it, kind):
         "kind": kind,
         "url": tmdb_url(pid, kind),
     }
+    # 详情接口才有的字段（搜索结果没有）：完结状态、各季集数、最后播出集
+    status = str(it.get("status") or "").strip()
+    if status:
+        out["status"] = status
+    if "in_production" in it:
+        out["in_production"] = bool(it.get("in_production"))
+    for key in ("number_of_episodes", "number_of_seasons"):
+        if it.get(key) is not None:
+            try:
+                out[key] = int(it.get(key) or 0)
+            except Exception:
+                pass
+    if it.get("last_air_date"):
+        out["last_air_date"] = str(it.get("last_air_date") or "")
+    seasons = it.get("seasons")
+    if isinstance(seasons, list):
+        slim = []
+        for sn in seasons:
+            if not isinstance(sn, dict):
+                continue
+            try:
+                slim.append({
+                    "season_number": int(sn.get("season_number") or 0),
+                    "episode_count": int(sn.get("episode_count") or 0),
+                    "air_date": str(sn.get("air_date") or ""),
+                })
+            except Exception:
+                continue
+        out["seasons"] = slim
+    le = it.get("last_episode_to_air")
+    if isinstance(le, dict):
+        try:
+            out["last_episode_to_air"] = {
+                "season_number": int(le.get("season_number") or 0),
+                "episode_number": int(le.get("episode_number") or 0),
+                "air_date": str(le.get("air_date") or ""),
+            }
+        except Exception:
+            pass
+    return out
 
 
 def _norm_title(s):
@@ -2612,11 +2657,18 @@ def tmdb_detail(cfg, tmdb_id, kind="tv"):
     other_k = "tv" if base_k == "movie" else "movie"
     lang = t.get("language") or "zh-CN"
     cache = _load_tmdb_cache()
+    now = time.time()
     for idx, k in enumerate((base_k, other_k)):
         ck = f"id:{k}:{tid}|{lang}"
         hit = cache.get(ck)
-        if hit:
-            return hit
+        stale_hit = hit
+        # 旧缓存没有 status 字段（或已过 TTL）时重新拉详情，获取最新完结状态与集数
+        if hit and hit.get("status"):
+            try:
+                if now - float(hit.get("_ts") or 0) < TMDB_DETAIL_TTL:
+                    return hit
+            except Exception:
+                return hit
         try:
             s = _tmdb_session(cfg)
             r = _tmdb_get(cfg, f"https://api.themoviedb.org/3/{k}/{tid}",
@@ -2625,16 +2677,18 @@ def tmdb_detail(cfg, tmdb_id, kind="tv"):
                 if idx == 0:
                     continue  # 类型不对，换另一种再试
                 log(f"TMDB 上没有该 ID（tv/movie 都 404）id={tid}", "WARN", "TMDB")
-                return None
+                return stale_hit
             if r.status_code == 401:
                 raise RuntimeError("TMDB 拒绝了这个 API Key（401）")
             r.raise_for_status()
             info = _tmdb_item(r.json(), k)
+            info["_ts"] = int(now)
             if idx > 0:
                 log(f"TMDB ID {tid} 按 {base_k} 查不到，实际是 {k}", "INFO", "TMDB")
         except Exception as e:
             log(f"TMDB 详情查询失败（{k}/{tid}）: {e}", "WARN", "TMDB")
-            return None
+            # 刷新失败时退回旧缓存，至少海报 / 评分还能用
+            return stale_hit
         with _tmdb_lock:
             cache[ck] = info
             _save_tmdb_cache(cache)
@@ -2686,6 +2740,153 @@ def tmdb_for_sub(cfg, sub):
                 "first_air_date": "", "year": "", "url": tmdb_url(manual, kind),
                 "kind": kind}
     return tmdb_lookup(cfg, sub.get("title") or "", kind=(kind if sub.get("is_movie") else None))
+
+
+_TMDB_ENDED_STATUSES = {"ended", "canceled", "cancelled"}
+
+
+def _tmdb_episode_total(info, season=None):
+    """从 TMDB 详情里取订阅对应季的总集数（取不到返回 0）。"""
+    if not isinstance(info, dict):
+        return 0
+    seasons = info.get("seasons") if isinstance(info.get("seasons"), list) else []
+
+    def _count_for(no):
+        try:
+            want = int(no)
+        except Exception:
+            return 0
+        for sn in seasons:
+            if not isinstance(sn, dict):
+                continue
+            try:
+                if int(sn.get("season_number")) == want:
+                    return int(sn.get("episode_count") or 0)
+            except Exception:
+                continue
+        return 0
+
+    season_i = None
+    try:
+        if season not in (None, ""):
+            season_i = int(season)
+    except Exception:
+        season_i = None
+
+    le = info.get("last_episode_to_air") if isinstance(info.get("last_episode_to_air"), dict) else {}
+    if season_i is not None:
+        total = _count_for(season_i)
+        if total:
+            return total
+        # 订阅季号在 TMDB 里没有对应季（长期番分季方式不同）：只有最后播出集也属于该季时才采用
+        try:
+            if int(le.get("season_number") or 0) == season_i:
+                return int(le.get("episode_number") or 0)
+        except Exception:
+            pass
+        return 0
+    # 没填季号：用最后播出集所在季的总集数
+    try:
+        lseason = int(le.get("season_number") or 0)
+    except Exception:
+        lseason = 0
+    if lseason:
+        total = _count_for(lseason)
+        if total:
+            return total
+    try:
+        return int(info.get("number_of_episodes") or 0)
+    except Exception:
+        return 0
+
+
+def tmdb_sub_ended(info, sub):
+    """判断 TMDB 是否显示该订阅已完结且已追到本季最后一集。
+
+    返回 (是否完结, 本季总集数, 当前进度)。
+    只在 TMDB 明确 Ended/Canceled 且进度达到本季总集数时返回 True，
+    连载中、集数未知或还没追完的订阅都不会被误标完结。
+    """
+    if not isinstance(info, dict) or not info or info.get("kind") == "movie":
+        return False, 0, 0
+    try:
+        cur = int((sub or {}).get("current_episode") or 0)
+    except Exception:
+        cur = 0
+    status = str(info.get("status") or "").strip().lower()
+    total = _tmdb_episode_total(info, (sub or {}).get("season"))
+    ended = status in _TMDB_ENDED_STATUSES
+    return bool(ended and total > 0 and cur > 0 and cur >= total), total, cur
+
+
+def sync_tmdb_completed_subs(cfg=None):
+    """按 TMDB 完结状态自动把订阅标记为「已完结」并停用。
+
+    - 只处理启用中的非电影订阅；
+    - TMDB 恢复连载或本季集数增加时，自动恢复此前由本功能完结的订阅；
+    - 合集完成 / 用户手动停用 / 电影不动；TMDB 未启用或查询失败时跳过。
+    返回本次状态变化的订阅名列表。
+    """
+    if cfg is None:
+        cfg = load_config()
+    t = cfg.get("tmdb") or {}
+    if not t.get("enabled", True) or not (t.get("api_key") or "").strip():
+        return []
+    changed = False
+    changed_names = []
+    for s in (cfg.get("subscriptions") or []):
+        if not isinstance(s, dict) or s.get("is_movie"):
+            continue
+        if s.get("ended_ignored"):
+            continue  # 用户手动重新启用过，尊重用户选择不再自动完结
+        done_flag = bool(s.get("completed_at"))
+        auto_flag = bool(s.get("auto_ended"))
+        if done_flag and not auto_flag:
+            continue  # 合集 / 电影 / 手动完成的不动
+        if not done_flag and s.get("enable") is False:
+            continue  # 用户手动停用的，不自动启用
+        title = str(s.get("title") or "").strip()
+        info = None
+        try:
+            tid = str(s.get("tmdb_id") or "").strip()
+            if tid:
+                info = tmdb_detail(cfg, tid, "tv")
+            else:
+                info = tmdb_lookup(cfg, title, kind="tv")
+                if info and info.get("id") and not info.get("status"):
+                    info = tmdb_detail(cfg, info.get("id"), "tv")
+        except Exception as e:
+            log(f"TMDB 完结检查失败（{title}）: {e}", "WARN", "订阅")
+            continue
+        if not info or info.get("kind") == "movie":
+            continue
+        status = str(info.get("status") or "").strip().lower()
+        ended, total, cur = tmdb_sub_ended(info, s)
+        if ended and not done_flag:
+            s["completed_at"] = int(time.time())
+            s["enable"] = False
+            s["auto_ended"] = True
+            s["final_episode"] = total
+            changed = True
+            changed_names.append(title)
+            log(f"TMDB 显示已完结，订阅自动标记完结：{title}（已追到第 {cur} 集 / 共 {total} 集）",
+                "INFO", "订阅")
+            continue
+        if done_flag and auto_flag and not ended:
+            # 仅在本季还有未追集数，或未限定季且 TMDB 恢复连载时恢复；同季已完只是出了新一季不算
+            season_set = s.get("season") not in (None, "")
+            reopen = (total > 0 and cur < total) or (not season_set and status not in _TMDB_ENDED_STATUSES)
+            if reopen:
+                s.pop("completed_at", None)
+                s.pop("auto_ended", None)
+                s.pop("final_episode", None)
+                s["enable"] = True
+                changed = True
+                changed_names.append(title)
+                log(f"TMDB 显示恢复连载或有新集，订阅自动恢复追更：{title}", "INFO", "订阅")
+    if changed:
+        save_config(cfg)
+    return changed_names
 
 
 # ---------------------------------------------------------------- RSS
@@ -3792,6 +3993,13 @@ def run_once(force=False):
     """
     global _last_run
     cfg = load_config()
+    # 先按 TMDB 完结状态同步订阅：已完结的自动标记停用，恢复连载的自动重新启用
+    try:
+        ended_changed = sync_tmdb_completed_subs(cfg)
+        if ended_changed:
+            cfg = load_config()
+    except Exception as e:
+        log(f"TMDB 完结状态检查失败: {e}", "WARN", "订阅")
     sources = build_rss_sources(cfg)
     if not sources:
         log("未配置 RSS 地址，跳过", "WARN", "调度")
@@ -4447,13 +4655,21 @@ def _preserve_progress(old_subs, incoming):
                 s.pop("season_offset", None)
                 s.pop("offset", None)
             for k in ("tmdb_id", "custom_path", "custom_rename_template", "is_movie",
-                      "tags", "completed_at", "is_pack", "pack_total"):
+                      "tags", "completed_at", "is_pack", "pack_total",
+                      "auto_ended", "final_episode", "ended_ignored"):
                 if k not in s and k in prev:
                     s[k] = prev[k]
             if not season_changed:
                 for k in ("offset", "season_offset"):
                     if k not in s and prev.get(k) is not None:
                         s[k] = prev.get(k)
+        # 用户在弹窗里手动重新启用订阅：清掉自动完结标记，并记住用户不想自动完结
+        if s.get("enable") is not False and not s.get("completed_at"):
+            was_done = bool(prev and prev.get("completed_at"))
+            s.pop("auto_ended", None)
+            s.pop("final_episode", None)
+            if was_done:
+                s["ended_ignored"] = True
     return incoming
 
 
@@ -6412,6 +6628,10 @@ def api_home():
             "pack_total": s.get("pack_total"),
             "tmdb_kind": info.get("kind") or ("movie" if s.get("is_movie") else "tv"),
             "completed_at": s.get("completed_at") or 0,
+            "auto_ended": bool(s.get("auto_ended")),
+            "final_episode": s.get("final_episode") or 0,
+            "tmdb_status": info.get("status") or "",
+            "tmdb_total": _tmdb_episode_total(info, s.get("season")),
         })
 
     # 「今天的订阅」：今天有成功下载记录的订阅名。

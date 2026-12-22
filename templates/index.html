@@ -3214,7 +3214,8 @@ function renderSubs(){
     const info = subInfo(s);
     return [s.title, s.enable !== false, !!s.completed_at, !!s.is_movie,
             !!s.is_pack, s.pack_total || 0, s.season,
-            s.current_episode || 0, info.poster || '', info.vote || 0];
+            s.current_episode || 0, info.poster || '', info.vote || 0,
+            !!s.auto_ended, s.final_episode || 0];
   })]);
   if(box.dataset.subSig === sig && box.children.length) return;
   box.dataset.subSig = sig;
@@ -3225,12 +3226,16 @@ function renderSubs(){
     const cur = s.current_episode || 0;
     const isDone = !!s.completed_at;
     const doneMovie = !!(s.is_movie && isDone);
-    const donePack = !!(!s.is_movie && isDone);
+    const autoEnded = !!(isDone && !s.is_movie && s.auto_ended && !s.is_pack);
+    const donePack = !!(!s.is_movie && isDone && !autoEnded);
     const isPack = !!s.is_pack || donePack;
     const season = s.season ? ('第 ' + s.season + ' 季') : (s.is_movie ? '剧场版' : '');
     let meta;
     if(doneMovie){
       meta = '电影 · 已推送下载';
+    }else if(autoEnded){
+      const fin = parseInt(s.final_episode || s.current_episode || 0, 10) || 0;
+      meta = [season, fin ? ('全 ' + fin + ' 集完结') : '已完结'].filter(Boolean).join(' · ');
     }else if(donePack){
       meta = [season, '合集已完成'].filter(Boolean).join(' · ');
     }else if(isPack){
@@ -5584,6 +5589,18 @@ function openSubByTitle(title){
   if(idx >= 0) openSubModal(idx);
 }
 
+function tmdbStatusText(st){
+  const k = String(st || '').trim().toLowerCase();
+  if(!k) return '';
+  if(k === 'ended') return '已完结';
+  if(k === 'returning series') return '连载中';
+  if(k === 'canceled' || k === 'cancelled') return '已取消';
+  if(k === 'in production') return '制作中';
+  if(k === 'planned') return '计划中';
+  if(k === 'pilot') return '试播';
+  return String(st);
+}
+
 function openSubModal(idx){
   const subs = (CONFIG && CONFIG.subscriptions) || [];
   const isNew = !(typeof idx === 'number' && idx >= 0 && subs[idx]);
@@ -5650,6 +5667,14 @@ function openSubModal(idx){
 
   const hint = document.getElementById('m_tmdb_hint');
   if(hint) hint.textContent = '';
+  // 直接显示 TMDB 的完结状态与当前季总集数（来自 /api/home 的卡片信息）
+  const cardInfo = isNew ? null : subInfo(d);
+  if(hint && cardInfo && cardInfo.tmdb_status){
+    const stTxt = tmdbStatusText(cardInfo.tmdb_status) || cardInfo.tmdb_status;
+    const total = parseInt(cardInfo.tmdb_total || 0, 10) || 0;
+    hint.innerHTML = '<span class="muted">TMDB 状态：' + esc(stTxt) +
+      (total ? ' · 本季共 ' + esc(String(total)) + ' 集' : '') + '</span>';
+  }
   const adv = document.querySelector('#subModalMask details.adv');
   if(adv) adv.open = false;
 
