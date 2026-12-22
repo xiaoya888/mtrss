@@ -654,6 +654,37 @@
   .rss-test-res.err{color:var(--err); background:var(--no-bg); border-color:var(--err-border)}
   [data-theme="dark"] .rss-test-res.ok{border-color:rgba(52,211,153,.28)}
 
+  /* 多条 RSS 源编辑列表 */
+  .rss-src-list{display:flex; flex-direction:column; gap:10px}
+  .rss-src-row{border:1px solid var(--app-border); border-radius:12px; background:var(--fill-lighter);
+    padding:10px 11px; display:flex; flex-direction:column; gap:8px; transition:border-color .16s}
+  .rss-src-row:focus-within{border-color:var(--app-border-hover)}
+  .rss-src-top{display:flex; align-items:center; gap:8px}
+  .rss-src-name{flex:1; min-width:0; font-weight:600}
+  .rss-src-del{flex:none; width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center;
+    border-radius:8px; color:var(--dim); background:transparent; border:1px solid transparent; box-shadow:none}
+  .rss-src-del svg{width:14px; height:14px; display:block}
+  .rss-src-del:hover{color:var(--err); background:var(--no-bg); border-color:var(--err-border)}
+  .rss-add-btn{align-self:flex-start; display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 13px;
+    border-radius:9px; font-size:12.5px; font-weight:600; color:var(--brand); background:var(--brand-soft);
+    border:1px solid var(--brand-line)}
+  .rss-add-btn:hover{background:rgba(232,104,67,.2); border-color:rgba(232,104,67,.55)}
+  .rss-add-btn svg{width:14px; height:14px; display:block}
+
+  /* RSS 预览：按来源分标签 */
+  .pv-src-wrap{display:flex; align-items:center; gap:8px; margin-bottom:12px; flex-wrap:wrap}
+  .pv-src-tabs{max-width:100%; overflow-x:auto; scrollbar-width:none}
+  .pv-src-tabs::-webkit-scrollbar{display:none}
+  .pv-src-pill{display:inline-flex; align-items:center; gap:7px; height:34px; padding:0 12px; border-radius:999px;
+    border:1px solid var(--app-border); background:var(--app-surface-strong); color:var(--dim);
+    font-size:12.5px; font-weight:600; white-space:nowrap; cursor:pointer; flex:0 0 auto}
+  .pv-src-pill:hover{color:var(--text); border-color:var(--app-border-hover)}
+  .pv-src-pill.is-active{color:var(--brand); background:var(--brand-soft); border-color:var(--brand-line)}
+  .pv-src-pill.is-err{color:var(--err); border-color:var(--err-border)}
+  .pv-src-count{font-size:10.5px; font-weight:650; padding:1px 6px; border-radius:999px; background:var(--tag-bg);
+    border:1px solid var(--app-border); font-variant-numeric:tabular-nums}
+  .pv-src-pill.is-active .pv-src-count{background:transparent; border-color:var(--brand-line)}
+
   /* 保存路径 / 重命名：实时预览卡片 */
   .tpl-prev{margin-top:9px; padding:9px 12px 10px; border-radius:12px; border:1px solid var(--app-border);
     background:var(--fill-lighter); min-height:64px; transition:border-color .16s}
@@ -1546,6 +1577,10 @@
       </div>
     </div>
 
+    <div class="pv-src-wrap" id="pvSourceWrap" style="display:none">
+      <div class="dl-tab-pills pv-src-tabs" id="pvSourceTabs" role="tablist" aria-label="RSS 来源"></div>
+    </div>
+
     <div class="pv-toolbar">
       <div class="dl-tab-pills pv-pills" role="tablist" aria-label="预览筛选">
         <button type="button" class="dl-tab-pill is-active" data-pv-f="all" role="tab" aria-selected="true" onclick="setPvFilter('all')">
@@ -1666,7 +1701,7 @@
           <div class="set-card-head">
             <div>
               <h3 class="set-card-title">RSS 源</h3>
-              <p class="set-card-desc">M-Team RSS 链接与抓取频率，链接含个人密钥请勿外泄</p>
+              <p class="set-card-desc">可添加多条 RSS 订阅并分别命名，预览页会按来源分开显示；链接含个人密钥请勿外泄</p>
             </div>
             <div class="set-card-actions">
               <button type="button" id="rssTestBtn" onclick="testRss(this)">
@@ -1677,18 +1712,12 @@
           </div>
           <div class="set-fields">
             <div class="set-field">
-              <label>M-Team RSS 链接（含个人密钥，勿外泄）</label>
-              <div class="input-affix">
-                <input type="password" id="rss_url" class="mono" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." autocomplete="off" spellcheck="false">
-                <div class="input-affix-btns">
-                  <button type="button" class="affix-btn" id="rssEyeBtn" onclick="toggleRssMask(this)" title="显示 / 隐藏链接" aria-label="显示或隐藏 RSS 链接" aria-pressed="false">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </button>
-                  <button type="button" class="affix-btn" onclick="copyRssUrl()" title="复制链接" aria-label="复制 RSS 链接">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/></svg>
-                  </button>
-                </div>
-              </div>
+              <label>RSS 订阅源（可添加多条，自定义名称方便在预览页区分）</label>
+              <div class="rss-src-list" id="rssSources"></div>
+              <button type="button" class="rss-add-btn" id="rssAddBtn" onclick="addRssSourceRow()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span>添加 RSS 订阅</span>
+              </button>
             </div>
             <div class="grid g2">
               <div class="set-field">
@@ -1701,7 +1730,7 @@
               </div>
             </div>
             <div class="rss-test-res" id="rssTestResult" aria-live="polite"></div>
-            <p class="hint" style="margin-top:0">每页条数建议 100 以上：条数太少时，多部番剧同时更新可能在同一批新种里漏掉。点右上角「测试连接」可立即验证链接是否有效（只抓取，不产生下载）。</p>
+            <p class="hint" style="margin-top:0">每页条数建议 100 以上：条数太少时，多部番剧同时更新可能在同一批新种里漏掉。点右上角「测试连接」可一次验证全部 RSS 源（只抓取，不产生下载）。</p>
           </div>
         </div>
       </div>
@@ -3247,7 +3276,10 @@ async function loadConfig(opt){
 
 function applyConfig(c){
   CONFIG = c;
-  document.getElementById('rss_url').value = c.rss_url || '';
+  const rssList = (Array.isArray(c.rss_sources) && c.rss_sources.length)
+    ? c.rss_sources
+    : (c.rss_url ? [{name:'RSS 1', url:c.rss_url}] : []);
+  renderRssSources(rssList);
   document.getElementById('rss_page_size').value = c.rss_page_size || 100;
   document.getElementById('interval_minutes').value = c.interval_minutes || 15;
 
@@ -3290,8 +3322,11 @@ function applyConfig(c){
 }
 
 async function saveSettings(btn){
+  const rssPick = collectRssSources();
+  if(rssPick.err){ toast(rssPick.err, 'err'); return; }
   const cfg = {
-    rss_url: document.getElementById('rss_url').value.trim(),
+    rss_url: rssPick.sources.length ? rssPick.sources[0].url : '',
+    rss_sources: rssPick.sources,
     rss_page_size: parseInt(document.getElementById('rss_page_size').value)||100,
     interval_minutes: parseInt(document.getElementById('interval_minutes').value)||15,
     proxy: document.getElementById('net_proxy').value.trim(),
@@ -3358,7 +3393,7 @@ const RSS_ICO_EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" 
 const RSS_ICO_EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 18 18"/><path d="M10.6 5.7A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3.3 4.1M6.3 6.8A16.6 16.6 0 0 0 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.2-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
 
 function toggleSecretMask(inputId, btn){
-  const el = document.getElementById(inputId);
+  const el = typeof inputId === 'string' ? document.getElementById(inputId) : inputId;
   if(!el) return;
   const show = el.type === 'password';
   el.type = show ? 'text' : 'password';
@@ -3369,8 +3404,78 @@ function toggleSecretMask(inputId, btn){
   }
 }
 
+const RSS_ICO_DEL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.5h6V7M7 7l1 12.5h8L17 7"/></svg>';
+
+function rssSourceRowHtml(s){
+  const name = s && s.name ? String(s.name) : '';
+  const url = s && s.url ? String(s.url) : '';
+  return `<div class="rss-src-row" data-rss-row>
+    <div class="rss-src-top">
+      <input type="text" class="rss-src-name" placeholder="名称（如 M-Team 动画）" value="${esc(name)}" autocomplete="off" spellcheck="false">
+      <button type="button" class="rss-src-del" onclick="removeRssSourceRow(this)" title="删除此 RSS 源" aria-label="删除此 RSS 源">${RSS_ICO_DEL}</button>
+    </div>
+    <div class="input-affix">
+      <input type="password" class="mono rss-src-url" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." value="${esc(url)}" autocomplete="off" spellcheck="false">
+      <div class="input-affix-btns">
+        <button type="button" class="affix-btn" onclick="toggleRssMask(this)" title="显示 / 隐藏链接" aria-label="显示或隐藏 RSS 链接" aria-pressed="false">${RSS_ICO_EYE}</button>
+        <button type="button" class="affix-btn" onclick="copyRssUrl(this)" title="复制链接" aria-label="复制 RSS 链接">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderRssSources(list){
+  const box = document.getElementById('rssSources');
+  if(!box) return;
+  const arr = Array.isArray(list) ? list.filter(x=>x && (x.url || x.name)) : [];
+  box.innerHTML = (arr.length ? arr : [{name:'', url:''}]).map(rssSourceRowHtml).join('');
+}
+
+function addRssSourceRow(){
+  const box = document.getElementById('rssSources');
+  if(!box) return;
+  box.insertAdjacentHTML('beforeend', rssSourceRowHtml({name:'', url:''}));
+  const rows = box.querySelectorAll('[data-rss-row]');
+  const last = rows[rows.length - 1];
+  if(last){
+    try{ last.scrollIntoView({block:'nearest', behavior:'smooth'}); }catch(e){}
+    const inp = last.querySelector('.rss-src-name');
+    if(inp) inp.focus();
+  }
+}
+
+function removeRssSourceRow(btn){
+  const row = btn && btn.closest ? btn.closest('[data-rss-row]') : null;
+  const box = document.getElementById('rssSources');
+  if(!row || !box) return;
+  row.remove();
+  if(!box.querySelector('[data-rss-row]')) renderRssSources([]);
+}
+
+function collectRssSources(){
+  const box = document.getElementById('rssSources');
+  const sources = [];
+  if(box){
+    const rows = box.querySelectorAll('[data-rss-row]');
+    for(let i = 0; i < rows.length; i++){
+      const nameEl = rows[i].querySelector('.rss-src-name');
+      const urlEl = rows[i].querySelector('.rss-src-url');
+      const name = nameEl ? String(nameEl.value || '').trim() : '';
+      const url = urlEl ? String(urlEl.value || '').trim() : '';
+      if(!name && !url) continue;
+      if(!url) return {sources: [], err: `第 ${i + 1} 条 RSS 源缺少链接`};
+      sources.push({name: name || `RSS ${sources.length + 1}`, url});
+    }
+  }
+  return {sources, err: ''};
+}
+
 function toggleRssMask(btn){
-  toggleSecretMask('rss_url', btn);
+  const row = btn && btn.closest ? btn.closest('[data-rss-row]') : null;
+  const input = row ? row.querySelector('.rss-src-url') : document.getElementById('rss_url');
+  toggleSecretMask(input, btn);
 }
 
 function copyPlainText(v){
@@ -3393,22 +3498,29 @@ function copyPlainText(v){
 }
 
 async function copySecretValue(inputId, label){
-  const el = document.getElementById(inputId);
+  const el = typeof inputId === 'string' ? document.getElementById(inputId) : inputId;
   const v = el ? el.value.trim() : '';
   if(!v){ toast('请先填写 ' + label, 'err'); return; }
   try{ await copyPlainText(v); toast(label + ' 已复制', 'ok'); }
   catch(e){ toast('复制失败: ' + e.message, 'err'); }
 }
 
-async function copyRssUrl(){
-  return copySecretValue('rss_url', 'RSS 链接');
+async function copyRssUrl(btn){
+  const row = btn && btn.closest ? btn.closest('[data-rss-row]') : null;
+  const input = row ? row.querySelector('.rss-src-url') : document.getElementById('rss_url');
+  return copySecretValue(input, 'RSS 链接');
 }
 
 async function testRss(btn){
-  const url = document.getElementById('rss_url').value.trim();
+  const pick = collectRssSources();
   const box = document.getElementById('rssTestResult');
-  if(!url){
-    if(box){ box.className = 'rss-test-res show err'; box.textContent = '请先填写 RSS 链接'; }
+  if(pick.err){
+    if(box){ box.className = 'rss-test-res show err'; box.textContent = pick.err; }
+    toast(pick.err, 'err');
+    return;
+  }
+  if(!pick.sources.length){
+    if(box){ box.className = 'rss-test-res show err'; box.textContent = '请先填写至少一条 RSS 链接'; }
     toast('请先填写 RSS 链接', 'err');
     return;
   }
@@ -3418,9 +3530,17 @@ async function testRss(btn){
     const r = await api('/api/rss/test', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({url})
+      body: JSON.stringify({sources: pick.sources})
     });
-    if(r.ok){
+    const resList = Array.isArray(r.results) ? r.results : [];
+    if(resList.length){
+      const allOk = resList.every(x=>x.ok);
+      const txt = resList.map(x=> x.ok
+        ? `✓ ${x.name} · 抓到 ${x.total} 条` + (x.latest ? ` · 最新：${x.latest}` : '')
+        : `✕ ${x.name} · ${x.msg || '抓取失败'}`).join('；');
+      if(box){ box.className = 'rss-test-res show ' + (allOk ? 'ok' : 'err'); box.textContent = txt; }
+      toast(allOk ? `全部 ${resList.length} 条 RSS 源连接正常` : (r.msg || txt), allOk ? 'ok' : 'err');
+    }else if(r.ok){
       if(box){
         box.className = 'rss-test-res show ok';
         box.textContent = `✓ 连接正常 · 抓到 ${r.total} 条` + (r.latest ? ` · 最新：${r.latest}` : '');
@@ -3520,6 +3640,8 @@ let PV_ERR = '';
 let PV_EXPANDED = new Set();
 let PV_SUGGEST_OPEN = false;
 let PV_META = { total: 0, fetched_at: '' };
+let PV_SOURCES = [];
+let PV_SOURCE = 0;
 let _pvSearchTimer = null;
 
 const PV_SORT_LABELS = {default:'默认', time:'发布时间', seeders:'做种数', size:'体积', title:'番剧名'};
@@ -3716,6 +3838,53 @@ function pvCounts(){
   });
   return c;
 }
+function pvApplySource(){
+  const s = PV_SOURCES[PV_SOURCE];
+  if(!s){
+    PV_ITEMS = [];
+    PV_SUGGESTIONS = [];
+    PV_ERR = '';
+    PV_LOADED = false;
+    PV_META = {total: 0, fetched_at: ''};
+    return;
+  }
+  PV_META = {total: s.total || 0, fetched_at: s.fetched_at || ''};
+  if(!s.ok){
+    PV_ERR = String(s.msg || '抓取失败').replace(/^抓取失败[:：]\s*/, '');
+    PV_LOADED = true;
+    PV_ITEMS = [];
+    PV_SUGGESTIONS = [];
+    return;
+  }
+  PV_ERR = '';
+  PV_LOADED = true;
+  PV_ITEMS = Array.isArray(s.items) ? s.items : [];
+  PV_SUGGESTIONS = Array.isArray(s.suggestions) ? s.suggestions : [];
+}
+function renderPvSources(){
+  const wrap = document.getElementById('pvSourceWrap');
+  const tabs = document.getElementById('pvSourceTabs');
+  if(!wrap || !tabs) return;
+  if(PV_SOURCES.length <= 1){
+    wrap.style.display = 'none';
+    tabs.innerHTML = '';
+    return;
+  }
+  wrap.style.display = '';
+  tabs.innerHTML = PV_SOURCES.map((s, i)=>{
+    const on = i === PV_SOURCE;
+    const cnt = s.ok ? (s.total || 0) : '!';
+    return `<button type="button" class="pv-src-pill${on ? ' is-active' : ''}${s.ok ? '' : ' is-err'}" role="tab" aria-selected="${on ? 'true' : 'false'}" onclick="setPvSource(${i})" title="${esc(s.name)}">
+      <span>${esc(s.name)}</span><span class="pv-src-count">${esc(String(cnt))}</span>
+    </button>`;
+  }).join('');
+}
+function setPvSource(i){
+  if(i < 0 || i >= PV_SOURCES.length || i === PV_SOURCE) return;
+  PV_SOURCE = i;
+  pvApplySource();
+  renderPvAll();
+}
 function renderPvSub(){
   const c = pvCounts();
   const set = (id, v)=>{ const el = document.getElementById(id); if(el) el.textContent = v; };
@@ -3726,12 +3895,14 @@ function renderPvSub(){
   set('pvCountDone', c.done);
   const sub = document.getElementById('pvSub');
   if(!sub) return;
-  if(PV_ERR){ sub.textContent = '抓取失败：' + PV_ERR; return; }
+  const cur = PV_SOURCES[PV_SOURCE];
+  const prefix = (PV_SOURCES.length > 1 && cur && cur.name) ? cur.name + ' · ' : '';
+  if(PV_ERR){ sub.textContent = prefix + '抓取失败：' + PV_ERR; return; }
   if(!PV_LOADED){ sub.textContent = '正在抓取 RSS 源…'; return; }
   const parts = [`共 ${c.all} 条`, `可下载 ${c.ok}`, `未订阅 ${c.unmatched} 条`];
   if(PV_SUGGESTIONS.length) parts.push(`${PV_SUGGESTIONS.length} 部待订阅`);
   if(PV_META.fetched_at) parts.push(`刷新于 ${PV_META.fetched_at}`);
-  sub.textContent = parts.join(' · ');
+  sub.textContent = prefix + parts.join(' · ');
 }
 function renderPvSuggestions(){
   const wrap = document.getElementById('pvSuggestWrap');
@@ -3876,6 +4047,7 @@ function renderPvList(){
   list.innerHTML = rows.map(({it, i})=>pvCardHtml(it, i)).join('');
 }
 function renderPvAll(){
+  renderPvSources();
   renderPvSub();
   renderPvSuggestions();
   renderPvList();
@@ -3911,7 +4083,16 @@ async function loadPreview(manual){
   try{
     const r = await api('/api/preview');
     if(!r || !r.ok){
+      if(r && Array.isArray(r.sources) && r.sources.length){
+        PV_SOURCES = r.sources;
+        if(PV_SOURCE < 0 || PV_SOURCE >= PV_SOURCES.length) PV_SOURCE = 0;
+        pvApplySource();
+        renderPvAll();
+        if(manual) toast('预览刷新失败: ' + (PV_ERR || r.msg || '未知错误'), 'err');
+        return;
+      }
       PV_ERR = (r && r.msg) || '未知错误';
+      PV_SOURCES = [];
       PV_LOADED = false;
       PV_ITEMS = [];
       PV_SUGGESTIONS = [];
@@ -3920,19 +4101,30 @@ async function loadPreview(manual){
       return;
     }
     PV_ERR = '';
-    PV_ITEMS = Array.isArray(r.items) ? r.items : [];
-    PV_SUGGESTIONS = Array.isArray(r.suggestions) ? r.suggestions : [];
-    PV_META = { total: r.total || PV_ITEMS.length, fetched_at: r.fetched_at || '' };
-    PV_LOADED = true;
+    PV_SOURCES = Array.isArray(r.sources) ? r.sources : [];
+    if(!PV_SOURCES.length){
+      PV_SOURCES = [{
+        index: 0, name: 'RSS', ok: true, total: r.total || 0,
+        items: Array.isArray(r.items) ? r.items : [],
+        suggestions: Array.isArray(r.suggestions) ? r.suggestions : [],
+        fetched_at: r.fetched_at || '',
+      }];
+    }
+    if(PV_SOURCE < 0 || PV_SOURCE >= PV_SOURCES.length) PV_SOURCE = 0;
+    pvApplySource();
     // 刷新后原先展开的条目可能已消失
     if(PV_EXPANDED.size){
       const titles = new Set(PV_ITEMS.map(x=>x.title));
       PV_EXPANDED.forEach(t=>{ if(!titles.has(t)) PV_EXPANDED.delete(t); });
     }
     renderPvAll();
-    if(manual) toast(`预览已刷新，共 ${PV_ITEMS.length} 条`, 'ok');
+    if(manual){
+      const total = PV_SOURCES.reduce((n, s)=>n + (Number(s.total) || 0), 0);
+      toast(`预览已刷新，共 ${total} 条`, 'ok');
+    }
   }catch(e){
     PV_ERR = e && e.message ? e.message : String(e);
+    PV_SOURCES = [];
     PV_LOADED = false;
     PV_ITEMS = [];
     PV_SUGGESTIONS = [];

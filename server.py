@@ -63,6 +63,8 @@ LOG_SOURCES = {
 # RSS 源默认值，可在网页里改
 DEFAULT_CONFIG = {
     "rss_url": "",
+    # 多条 RSS 源：[{name, url}]；rss_url 保留给旧版兼容，始终同步第一条的地址
+    "rss_sources": [],
     "rss_page_size": 100,
     "interval_minutes": 15,
     # 全局网络代理（可选）：RSS 抓取等通用请求走这里。留空 = 直连。
@@ -237,6 +239,26 @@ def ensure_data_dir():
     os.makedirs(DATA_DIR, exist_ok=True)
 
 
+def _clean_rss_sources(raw):
+    """把各种形态的 RSS 源列表规范化成 [{name, url}]，丢掉空地址和重复地址。"""
+    out, seen = [], set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if isinstance(item, str):
+            name, url = "", item.strip()
+        elif isinstance(item, dict):
+            name = str(item.get("name") or "").strip()
+            url = str(item.get("url") or "").strip()
+        else:
+            continue
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        out.append({"name": name or f"RSS {len(out) + 1}", "url": url})
+    return out
+
+
 def load_config():
     ensure_data_dir()
     if not os.path.exists(CONFIG_PATH):
@@ -261,6 +283,13 @@ def load_config():
     # 旧版没有拦截重复订阅，历史配置里可能已经存在重复项。
     # 这里在读取时去重，保证界面和调度都只看到一份；下次保存写回干净配置。
     merged["subscriptions"] = _dedupe_subs(merged.get("subscriptions") or [])
+    # 旧版只有单条 rss_url：读入时迁移成 rss_sources，缺失名称补默认名
+    srcs = _clean_rss_sources(merged.get("rss_sources"))
+    if not srcs and (merged.get("rss_url") or "").strip():
+        srcs = [{"name": "RSS 1", "url": (merged.get("rss_url") or "").strip()}]
+    merged["rss_sources"] = srcs
+    if srcs:
+        merged["rss_url"] = srcs[0]["url"]
     # 旧配置里残留的「只下免费种」已废弃（RSS 拿不到真实的促销信息），读入即丢弃
     if isinstance(merged.get("filter"), dict):
         merged["filter"].pop("only_free", None)
@@ -1946,6 +1975,10 @@ def _pick_suggest_alias(seg):
         # 元数据说明段（类型：/ 主演：/ 导演：…）不是片名，跳过
         if re.match(r"^(?:类型|主演|导演|配音|声优|简介|标签|集数|片长|地区|语言|又名|状态|备注)\s*[:：]", c):
             continue
+        # 分类 / 标签段（[国创连载] / [连载] / [日漫] 等）不是片名，跳过
+        if c in ("国创连载", "连载", "日漫", "动漫", "动画", "国漫", "电影", "剧场版",
+                 "番剧", "电视剧", "美剧", "英剧", "韩剧", "日剧", "合集", "杜比音效"):
+            continue
         cn = len(re.findall(r"[\u4e00-\u9fff]", c))
         if cn == 0:
             continue
@@ -2486,13 +2519,54 @@ def tmdb_for_sub(cfg, sub):
 # ---------------------------------------------------------------- RSS
 
 def build_rss_url(cfg):
-    """返回 RSS 链接。
+    """返回第一条 RSS 链接（旧版单源接口/兼容用）。
 
     注意：M-Team 的 sign 是对整条 URL 计算的签名，任何参数（含 pageSize）
     被改动都会导致「簽名錯誤」。所以这里原样使用用户填写的 URL，
     只去掉可能存在的首尾空白。想要更多条数请在 M-Team 站点上重新生成。
     """
-    return (cfg.get("rss_url") or "").strip()
+    srcs = build_rss_sources(cfg)
+    return srcs[0]["url"] if srcs else ""
+
+
+def build_rss_sources(cfg):
+    """返回配置里的全部 RSS 源：[{name, url}]，兼容旧版单 rss_url 配置。"""
+    srcs = _clean_rss_sources((cfg or {}).get("rss_sources"))
+    if not srcs and (cfg or {}).get("rss_url"):
+        u = str(cfg.get("rss_url") or "").strip()
+        if u:
+            srcs = [{"name": "RSS 1", "url": u}]
+    return srcs
+
+
+def fetch_rss_sources(cfg, sources=None):
+    """逐个抓取 RSS 源；单个源失败不影响其它源。返回 [(source, items, error)]。"""
+    srcs = sources if sources is not None else build_rss_sources(cfg)
+    out = []
+    for src in srcs:
+        try:
+            items = parse_items(fetch_rss(src.get("url") or "", cfg))
+            out.append((src, items, None))
+        except Exception as e:
+            out.append((src, [], e))
+    return out
+
+
+def fetch_all_rss_items(cfg, sources=None):
+    """抓取全部 RSS 源并按 guid 合并去重，返回 (items, source_results)。"""
+    results = fetch_rss_sources(cfg, sources)
+    items, seen = [], set()
+    for src, its, err in results:
+        if err:
+            continue
+        for it in its:
+            gid = it.get("guid")
+            if gid:
+                if gid in seen:
+                    continue
+                seen.add(gid)
+            items.append(it)
+    return items, results
 
 
 def fetch_rss(url, cfg=None):
@@ -2637,16 +2711,17 @@ def refresh_dlv2_link(link, cfg, cache=None):
     tid = dlv2_tid(link)
     if not tid:
         return ""
-    rss_url = build_rss_url(cfg)
-    if not rss_url:
+    sources = build_rss_sources(cfg)
+    if not sources:
         return ""
     cache = cache if cache is not None else {}
     if "items" not in cache:
-        try:
-            cache["items"] = parse_items(fetch_rss(rss_url, cfg))
-        except Exception as e:
-            cache["items"] = []
-            cache["err"] = str(e)
+        cache["items"] = []
+        for src in sources:
+            try:
+                cache["items"].extend(parse_items(fetch_rss(src["url"], cfg)))
+            except Exception as e:
+                cache["err"] = str(e)
     for it in cache.get("items") or []:
         u = it.get("dl_url") or ""
         if u and u != link and dlv2_tid(u) == tid:
@@ -3518,8 +3593,8 @@ def run_once(force=False):
     """
     global _last_run
     cfg = load_config()
-    url = build_rss_url(cfg)
-    if not url:
+    sources = build_rss_sources(cfg)
+    if not sources:
         log("未配置 RSS 地址，跳过", "WARN", "调度")
         return {"ok": False, "msg": "未配置 RSS 地址"}
 
@@ -3529,16 +3604,21 @@ def run_once(force=False):
         return {"ok": False, "msg": "没有启用的订阅"}
 
     try:
-        raw = fetch_rss(url, cfg)
+        items, src_results = fetch_all_rss_items(cfg, sources)
     except Exception as e:
         log(f"RSS 抓取失败: {_brief_err(e)}", "ERROR", "RSS")
         return {"ok": False, "msg": f"RSS 抓取失败: {e}"}
 
-    try:
-        items = parse_items(raw)
-    except Exception as e:
-        log(f"RSS 解析失败: {e}", "ERROR", "RSS")
-        return {"ok": False, "msg": f"RSS 解析失败: {e}"}
+    failed_srcs = [(src.get("name") or "RSS", err) for src, _its, err in src_results if err]
+    for nm, err in failed_srcs:
+        log(f"RSS 源「{nm}」抓取失败: {_brief_err(err)}", "ERROR", "RSS")
+    if failed_srcs and len(failed_srcs) >= len(sources):
+        msg = "RSS 抓取失败: " + str(failed_srcs[0][1])
+        return {"ok": False, "msg": msg}
+
+    if not items:
+        log("RSS 里没有可解析的条目", "WARN", "RSS")
+        return {"ok": True, "msg": "RSS 没有新条目", "pushed": 0, "dup": {}, "total": 0}
 
     flt = cfg.get("filter") or {}
     max_per_run = int(flt.get("max_per_run") or 5)
@@ -4254,6 +4334,23 @@ def api_config():
             cfg[k].update(v)
         else:
             cfg[k] = v
+    # 多条 RSS 源：优先用 rss_sources；旧客户端只传 rss_url 时同步成单条源
+    if "rss_sources" in new_cfg:
+        srcs = _clean_rss_sources(new_cfg.get("rss_sources"))
+        cfg["rss_sources"] = srcs
+        cfg["rss_url"] = srcs[0]["url"] if srcs else ""
+    elif "rss_url" in new_cfg:
+        u = str(new_cfg.get("rss_url") or "").strip()
+        old = _clean_rss_sources(cfg.get("rss_sources"))
+        if old:
+            if u:
+                old[0]["url"] = u
+            else:
+                old = old[1:]
+            cfg["rss_sources"] = old
+        elif u:
+            cfg["rss_sources"] = [{"name": "RSS 1", "url": u}]
+        cfg["rss_url"] = u
     # 代理已分层：RSS 用顶层 proxy，TMDB / 海报用 tmdb.proxy（可单独留空回退全局），
     # 两个字段都按提交值保存，不再清理 tmdb.proxy
     save_config(cfg)
@@ -4290,19 +4387,22 @@ def _explicit_season_episode(text):
     return None, None
 
 
-def _rss_items_cached(cfg, url, ttl=300):
-    """短缓存 RSS 条目，弹窗里反复点「自动识别」不重复抓源。"""
+def _rss_items_cached(cfg, key=None, ttl=300):
+    """短缓存 RSS 条目（合并全部源），弹窗里反复点「自动识别」不重复抓源。"""
     now = time.time()
-    with _RSS_MEM_LOCK:
-        if _RSS_MEM["url"] == url and _RSS_MEM["items"] and now - _RSS_MEM["ts"] < ttl:
-            return _RSS_MEM["items"]
-    try:
-        items = parse_items(fetch_rss(url, cfg))
-    except Exception as e:
-        log(f"识别集数偏移时抓取 RSS 失败: {e}", "WARN", "RSS")
+    if key is None:
+        key = "|".join(s["url"] for s in build_rss_sources(cfg))
+    if not key:
         return []
     with _RSS_MEM_LOCK:
-        _RSS_MEM.update({"url": url, "ts": time.time(), "items": items})
+        if _RSS_MEM["url"] == key and _RSS_MEM["items"] and now - _RSS_MEM["ts"] < ttl:
+            return _RSS_MEM["items"]
+    items, results = fetch_all_rss_items(cfg)
+    for src, _its, err in results:
+        if err:
+            log(f"识别集数偏移时抓取 RSS 源「{src.get('name') or 'RSS'}」失败: {err}", "WARN", "RSS")
+    with _RSS_MEM_LOCK:
+        _RSS_MEM.update({"url": key, "ts": time.time(), "items": items})
     return items
 
 
@@ -4362,8 +4462,7 @@ def detect_season_offset(cfg, sub, items=None):
     if not season or season < 2:
         return out
     if items is None:
-        url = build_rss_url(cfg)
-        items = _rss_items_cached(cfg, url) if url else []
+        items = _rss_items_cached(cfg)
     items = items or []
     out["rss_total"] = len(items)
 
@@ -4783,19 +4882,43 @@ def api_tpl_preview():
 
 @app.route("/api/rss/test", methods=["POST"])
 def api_rss_test():
-    """测试 RSS 链接是否可用（不保存配置、不产生下载）。"""
+    """测试 RSS 链接是否可用（不保存配置、不产生下载）。支持一次测多条源。"""
     data = request.get_json(force=True, silent=True) or {}
     cfg = load_config()
-    url = (data.get("url") or build_rss_url(cfg) or "").strip()
-    if not url:
+    srcs = []
+    if isinstance(data.get("sources"), list):
+        for i, s in enumerate(data.get("sources") or []):
+            if isinstance(s, dict):
+                nm = str(s.get("name") or "").strip() or f"RSS {i + 1}"
+                u = str(s.get("url") or "").strip()
+            else:
+                nm, u = f"RSS {i + 1}", str(s or "").strip()
+            if u:
+                srcs.append({"name": nm, "url": u})
+    if not srcs:
+        url = (data.get("url") or build_rss_url(cfg) or "").strip()
+        if url:
+            srcs = [{"name": "RSS", "url": url}]
+    if not srcs:
         return jsonify({"ok": False, "msg": "请先填写 RSS 链接"})
-    try:
-        items = parse_items(fetch_rss(url, cfg))
-    except Exception as e:
-        log(f"RSS 测试失败: {e}", "WARN", "RSS")
-        return jsonify({"ok": False, "msg": str(e)})
-    latest = items[0]["title"] if items else ""
-    return jsonify({"ok": True, "total": len(items), "latest": latest})
+    results = []
+    for s in srcs:
+        try:
+            items = parse_items(fetch_rss(s["url"], cfg))
+            latest = items[0]["title"] if items else ""
+            results.append({"ok": True, "name": s["name"], "total": len(items), "latest": latest})
+        except Exception as e:
+            log(f"RSS 测试失败（{s['name']}）: {e}", "WARN", "RSS")
+            results.append({"ok": False, "name": s["name"], "msg": str(e)})
+    all_ok = all(r["ok"] for r in results)
+    if len(results) == 1:
+        r = results[0]
+        if r["ok"]:
+            return jsonify({"ok": True, "total": r["total"], "latest": r["latest"], "results": results})
+        return jsonify({"ok": False, "msg": r["msg"], "results": results})
+    ok_n = sum(1 for r in results if r["ok"])
+    msg = f"{ok_n}/{len(results)} 条 RSS 源连接正常"
+    return jsonify({"ok": all_ok, "msg": msg, "results": results})
 
 
 # ---------------------------------------------------------------- 手动 PT 链接（电影 / 合集）
@@ -5652,22 +5775,8 @@ def api_manual_add():
     })
 
 
-@app.route("/api/preview")
-def api_preview():
-    """预览 RSS：看看抓到了什么、匹配到哪些订阅，不下载。
-
-    除了匹配/过滤结果，还顺手给出「建议订阅名」和未订阅作品分组，
-    前端可以直接从某条种子或某个分组一键添加订阅。
-    """
-    cfg = load_config()
-    url = build_rss_url(cfg)
-    if not url:
-        return jsonify({"ok": False, "msg": "未配置 RSS 地址"})
-    try:
-        items = parse_items(fetch_rss(url, cfg))
-    except Exception as e:
-        return jsonify({"ok": False, "msg": f"抓取失败: {e}"})
-
+def _preview_source_payload(cfg, items):
+    """把单个 RSS 源的条目解析成预览所需的数据（匹配订阅、过滤、建议分组）。"""
     subs = cfg.get("subscriptions") or []
     flt = cfg.get("filter") or {}
     out = []
@@ -5743,13 +5852,70 @@ def api_preview():
     # 不再截断到 24 部：之前单条更新的番剧（如只发 1 条）会被多版本电影挤出列表，
     # 明明 RSS 里有却看不到；前端默认展示前 10 部，其余由「展开全部 N 部」展开。
     suggestions = sorted(groups.values(), key=lambda g: (-g["count"], g["title"]))
-    resp = jsonify({
-        "ok": True,
-        "total": len(items),
-        "items": out,
-        "suggestions": suggestions,
-        "fetched_at": time.strftime("%H:%M:%S"),
-    })
+    return out, suggestions
+
+
+def _preview_fetch_one(cfg, src):
+    try:
+        return parse_items(fetch_rss(src.get("url") or "", cfg)), None
+    except Exception as e:
+        return [], e
+
+
+@app.route("/api/preview")
+def api_preview():
+    """预览 RSS：看看抓到了什么、匹配到哪些订阅，不下载。
+
+    支持多条 RSS 源，返回 sources 数组，每个源独立解析出 items / suggestions，
+    前端按源分标签页展示，互不混在一起。
+    """
+    cfg = load_config()
+    srcs = build_rss_sources(cfg)
+    if not srcs:
+        return jsonify({"ok": False, "msg": "未配置 RSS 地址"})
+    try:
+        if len(srcs) == 1:
+            fetched = [_preview_fetch_one(cfg, srcs[0])]
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(4, len(srcs))) as ex:
+                futs = [ex.submit(_preview_fetch_one, cfg, s) for s in srcs]
+                fetched = [f.result() for f in futs]
+    except Exception as e:
+        return jsonify({"ok": False, "msg": f"抓取失败: {e}"})
+
+    now = time.strftime("%H:%M:%S")
+    sources_out = []
+    any_ok = False
+    total_all = 0
+    for idx, (src, (items, err)) in enumerate(zip(srcs, fetched)):
+        nm = src.get("name") or f"RSS {idx + 1}"
+        if err is not None:
+            sources_out.append({
+                "index": idx, "name": nm, "ok": False,
+                "msg": f"抓取失败: {err}", "total": 0,
+                "items": [], "suggestions": [], "fetched_at": now,
+            })
+            continue
+        any_ok = True
+        total_all += len(items)
+        out, suggestions = _preview_source_payload(cfg, items)
+        sources_out.append({
+            "index": idx, "name": nm, "ok": True, "msg": "",
+            "total": len(items), "items": out,
+            "suggestions": suggestions, "fetched_at": now,
+        })
+
+    if not any_ok:
+        msg = sources_out[0]["msg"] if sources_out else "抓取失败"
+        resp = jsonify({"ok": False, "msg": msg, "sources": sources_out, "fetched_at": now})
+    else:
+        resp = jsonify({
+            "ok": True,
+            "total": total_all,
+            "sources": sources_out,
+            "fetched_at": now,
+        })
     # RSS 预览每分钟都变，禁止浏览器/代理缓存，避免刷新后还是旧建议名
     resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
