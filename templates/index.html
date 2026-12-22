@@ -4027,6 +4027,15 @@ function pvCounts(){
   });
   return c;
 }
+function pvCleanErr(msg){
+  let t = String(msg || '抓取失败').replace(/^抓取失败[:：]\s*/, '').trim();
+  // 错误里常带完整 RSS 链接（含个人签名），界面只保留状态码与原因，避免长链接刷屏
+  t = t.replace(/\s+for url:\s+\S+.*$/i, '').replace(/\s*<none>\s*/gi, ' ').trim();
+  if(/^5\d\d\b/.test(t)){
+    t += '（站点 RSS 服务暂时不可用，可切换其它来源或稍后重试）';
+  }
+  return t;
+}
 function pvApplySource(){
   const s = PV_SOURCES[PV_SOURCE];
   if(!s){
@@ -4039,7 +4048,7 @@ function pvApplySource(){
   }
   PV_META = {total: s.total || 0, fetched_at: s.fetched_at || ''};
   if(!s.ok){
-    PV_ERR = String(s.msg || '抓取失败').replace(/^抓取失败[:：]\s*/, '');
+    PV_ERR = pvCleanErr(s.msg);
     PV_LOADED = true;
     PV_ITEMS = [];
     PV_SUGGESTIONS = [];
@@ -4212,7 +4221,13 @@ function renderPvList(){
   if(!list) return;
 
   if(PV_ERR){
-    pvShowEmpty('err', 'RSS 抓取失败', PV_ERR);
+    const other = (PV_SOURCES || []).map((s, i)=>({s, i}))
+      .find(x=>x.i !== PV_SOURCE && x.s && x.s.ok);
+    let desc = PV_ERR;
+    if(other){
+      desc += `；其它来源可用：${other.s.name}（${other.s.total || 0} 条），点上方来源可切换查看`;
+    }
+    pvShowEmpty('err', 'RSS 抓取失败', desc);
     return;
   }
   if(!PV_LOADED){
@@ -4298,6 +4313,12 @@ async function loadPreview(manual){
         suggestions: Array.isArray(r.suggestions) ? r.suggestions : [],
         fetched_at: r.fetched_at || '',
       }];
+    }
+    // 默认选中的来源抓取失败时，自动切到第一个正常的来源，
+    // 避免一打开预览就是满屏报错、下面列表空白（报错的来源仍留在标签上可点开看原因）
+    if(!PV_SOURCES[PV_SOURCE] || !PV_SOURCES[PV_SOURCE].ok){
+      const okIdx = PV_SOURCES.findIndex(s=>s && s.ok);
+      if(okIdx >= 0) PV_SOURCE = okIdx;
     }
     if(PV_SOURCE < 0 || PV_SOURCE >= PV_SOURCES.length) PV_SOURCE = 0;
     pvApplySource();
