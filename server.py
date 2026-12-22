@@ -1015,6 +1015,36 @@ def _collection_episode_range(files, default_season=None):
     return f"第{lo}集"
 
 
+def _merge_files_into_season(qb, h, show_root, sel_names, season_dir):
+    """把合集任务里已选的文件逐个移进同一番剧目录下已有的 Season XX 目录。
+
+    qB 的 renameFile 路径相对任务的 save_path，可以直接改成同一 save_path
+    下另一个子目录（Season 01/片名 S01E53.mp4），文件仍归原任务管理，
+    做种不受影响；目标已有同名文件时不覆盖（跳过）。
+    返回 (移入数, 重名跳过数, 最后错误)。
+    """
+    moved = 0
+    skipped = 0
+    last_err = ""
+    for name in sel_names or []:
+        rel = os.path.basename(name.rstrip("/"))
+        if not rel:
+            continue
+        new_rel = f"{season_dir}/{rel}"
+        try:
+            if os.path.exists(os.path.join(show_root, new_rel)):
+                skipped += 1
+                continue
+        except Exception:
+            pass
+        ok, msg = qb.rename_file(h, name, new_rel)
+        if ok:
+            moved += 1
+        else:
+            last_err = msg
+    return moved, skipped, last_err
+
+
 def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_info, fl,
                                  range_files=None):
     """合集文件重命名后的收尾整理：
@@ -1022,6 +1052,8 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
     1) qB 任务显示名改成干净的片名（qB 5.x 只改任务名，不动磁盘目录）；
     2) 多文件合集的根目录改成 Season XX（如 Season 01），并放进番剧目录
        /Media/Anime/镇魂街 {tmdb-70923}/Season 01，和订阅单集统一结构。
+       同一季已有 Season XX（先下过同季另一批合集 / 订阅单集已建好）时，
+       把本次已选文件逐个移进该目录，不再另起文件夹。
     """
     msgs = []
     season_i = season if isinstance(season, int) and season > 0 else None
@@ -1039,7 +1071,7 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
         else:
             log(f"合集任务名改名失败 [{label}]：{msg}", "WARN", "重命名")
 
-    # 2) 多文件合集：根目录 → Season XX，并移入番剧目录
+    # 2) 多文件合集：并进已有的 Season XX 目录；没有时才把根目录改成 Season XX 再移入番剧目录
     if len(fl) <= 1:
         return "，".join(msgs)
     if not season_i:
@@ -1066,9 +1098,54 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
     content = (ti.get("content_path") or "").rstrip("/")
     root_name = os.path.basename(content) if content else ""
     target_root = season_dir
+    root_abs = os.path.abspath(os.path.join(show_root, root_name)) if root_name else ""
+    target_abs = os.path.abspath(os.path.join(show_root, target_root))
+    # 同一季已有 Season XX 目录（比如先下了第 1-52 集，再下第 53-65 集；
+    # 或订阅单集已经建好 Season 01）：qB 不支持两个任务共用根目录，
+    # 但 renameFile 能把本任务已下载的文件逐个移进 Season XX 目录，
+    # 文件仍归原任务管理（继续做种），不会再散落成多个文件夹。
     try:
-        root_abs = os.path.abspath(os.path.join(show_root, root_name)) if root_name else ""
-        target_abs = os.path.abspath(os.path.join(show_root, target_root))
+        cur_files = qb.files(h) or []
+    except Exception:
+        cur_files = []
+    sel_names = []
+    for f in cur_files:
+        try:
+            if "priority" in f and int(f.get("priority") or 0) <= 0:
+                continue
+        except Exception:
+            pass
+        n = (f.get("name") or "").replace("\\", "/").strip()
+        if n:
+            sel_names.append(n)
+    try:
+        season_exists = bool(root_name and root_abs != target_abs
+                             and os.path.isdir(target_abs))
+    except Exception:
+        season_exists = False
+    if (season_exists and sel_names
+            and not all(n.startswith(season_dir + "/") for n in sel_names)):
+        moved, skipped_m, merge_err = _merge_files_into_season(
+            qb, h, show_root, sel_names, season_dir)
+        if moved:
+            note = f"合并进 {season_dir}（移入 {moved} 个文件" + (
+                f"，{skipped_m} 个重名跳过" if skipped_m else "") + "）"
+            msgs.append(note)
+            ti = qb.torrent(h) or ti
+            cur_save = (ti.get("save_path") or "").rstrip("/")
+            if show_root and cur_save != show_root:
+                ok, msg = qb.set_location(h, show_root)
+                if ok:
+                    msgs.append(f"移入 {os.path.basename(show_root)}")
+                else:
+                    log(f"合集移入番剧目录失败 [{title}] → {show_root}：{msg}",
+                        "WARN", "重命名")
+            return "，".join(msgs)
+        log(f"合集 [{title}] 并入 {season_dir} 失败"
+            + (f"：{merge_err}" if merge_err else "（文件都重名或无法移动）")
+            + "，改用备用目录名", "WARN", "重命名")
+
+    try:
         if root_name and root_abs != target_abs and os.path.isdir(target_abs):
             # 目标季目录已存在（比如订阅单集已建过 Season 01），不覆盖，改用片名目录
             clean_dir = title or target_root
