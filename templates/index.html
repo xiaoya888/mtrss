@@ -3415,7 +3415,7 @@ function rssSourceRowHtml(s){
   const name = s && s.name ? String(s.name) : '';
   const url = s && s.url ? String(s.url) : '';
   return `<div class="rss-src-row" data-rss-row>
-    <input type="text" class="rss-src-name" placeholder="名称（如 M-Team 动画）" value="${esc(name)}" autocomplete="off" spellcheck="false">
+    <input type="text" class="rss-src-name" placeholder="名称" value="${esc(name)}" autocomplete="off" spellcheck="false">
     <div class="input-affix rss-src-affix">
       <input type="text" class="mono rss-src-url" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." value="${esc(url)}" autocomplete="off" spellcheck="false">
       <div class="input-affix-btns">
