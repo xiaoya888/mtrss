@@ -661,7 +661,7 @@
   .rss-src-row:focus-within{border-color:var(--app-border-hover)}
   .rss-src-name{flex:0 0 132px; width:132px; min-width:0; font-weight:600; padding:8px 10px}
   .rss-src-affix{flex:1 1 auto; min-width:0}
-  .rss-src-affix input{width:100%; min-width:0}
+  .rss-src-affix input{width:100%; min-width:0; padding-right:40px}
   @media(max-width:560px){
     .rss-src-name{flex-basis:88px; width:88px; padding:8px 8px}
     .rss-src-row{gap:6px; padding:7px 7px}
@@ -3417,9 +3417,8 @@ function rssSourceRowHtml(s){
   return `<div class="rss-src-row" data-rss-row>
     <input type="text" class="rss-src-name" placeholder="名称（如 M-Team 动画）" value="${esc(name)}" autocomplete="off" spellcheck="false">
     <div class="input-affix rss-src-affix">
-      <input type="password" class="mono rss-src-url" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." value="${esc(url)}" autocomplete="off" spellcheck="false">
+      <input type="text" class="mono rss-src-url" placeholder="https://rss.m-team.cc/api/rss/fetch?...&sign=..." value="${esc(url)}" autocomplete="off" spellcheck="false">
       <div class="input-affix-btns">
-        <button type="button" class="affix-btn" onclick="toggleRssMask(this)" title="显示 / 隐藏链接" aria-label="显示或隐藏 RSS 链接" aria-pressed="false">${RSS_ICO_EYE}</button>
         <button type="button" class="affix-btn" onclick="copyRssUrl(this)" title="复制链接" aria-label="复制 RSS 链接">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5.5 15H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v.5"/></svg>
         </button>
@@ -3473,12 +3472,6 @@ function collectRssSources(){
     }
   }
   return {sources, err: ''};
-}
-
-function toggleRssMask(btn){
-  const row = btn && btn.closest ? btn.closest('[data-rss-row]') : null;
-  const input = row ? row.querySelector('.rss-src-url') : document.getElementById('rss_url');
-  toggleSecretMask(input, btn);
 }
 
 function copyPlainText(v){
