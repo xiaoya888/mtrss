@@ -1010,12 +1010,13 @@ def _collection_episode_range(files, default_season=None):
     if not eps:
         return ""
     lo, hi = min(eps), max(eps)
-    if hi <= lo:
-        return ""
-    return f"第{lo}-{hi}集"
+    if hi > lo:
+        return f"第{lo}-{hi}集"
+    return f"第{lo}集"
 
 
-def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_info, fl):
+def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_info, fl,
+                                 range_files=None):
     """合集文件重命名后的收尾整理：
 
     1) qB 任务显示名改成干净的片名（qB 5.x 只改任务名，不动磁盘目录）；
@@ -1025,7 +1026,11 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
     msgs = []
     season_i = season if isinstance(season, int) and season > 0 else None
     # 1) qB 任务列表显示名：季号 + 合集 + 集数范围（「大主宰 第一季 合集（第66-87集）」）
-    label = _collection_qb_label(title, season_i, _collection_episode_range(fl, season_i))
+    # 只按实际勾选下载的文件统计范围（未选中的文件 priority=0 不计入）
+    label = _collection_qb_label(
+        title, season_i,
+        _collection_episode_range(range_files if range_files is not None else fl, season_i),
+    )
     cur_name = (t.get("name") or "").strip()
     if label and cur_name != label:
         ok, msg = qb.rename_torrent(h, label)
@@ -1151,6 +1156,21 @@ def process_batch_renames(cfg=None, qb=None):
                     _BATCH_EMPTY_WARNED.add(wk)
                     log(f"合集「{title}」已下完但暂未取到文件列表，稍后重试", "WARN", "重命名")
                 continue
+            fl_all = fl
+            # 手动添加时可能只勾选了部分集数：只处理 priority>0（已选下载）的文件
+            if any("priority" in f for f in fl_all):
+                fl_sel = []
+                for f in fl_all:
+                    try:
+                        pr = int(f.get("priority"))
+                    except Exception:
+                        pr = 1
+                    if pr > 0:
+                        fl_sel.append(f)
+                fl = fl_sel
+                if not fl:
+                    finish_batch_rename(row["id"], True, "没有已勾选下载的文件，跳过", h)
+                    continue
 
             sub_like = {"title": title, "is_movie": False}
             tmdb_info = {
@@ -1212,7 +1232,7 @@ def process_batch_renames(cfg=None, qb=None):
             try:
                 org_note = _organize_collection_torrent(
                     qb, row, t, h, cfg, title, row.get("item_title") or "",
-                    row.get("season"), tmdb_info, fl,
+                    row.get("season"), tmdb_info, fl_all, range_files=fl,
                 )
             except Exception as e:
                 log(f"合集收尾整理异常 [{title}]: {e}", "WARN", "重命名")
@@ -3080,7 +3100,7 @@ class QB:
         )
 
     def add(self, url, name="", save_path=None, category=None, tags=None,
-            torrent_bytes=None, torrent_filename=None):
+            torrent_bytes=None, torrent_filename=None, paused=False):
         """添加种子。save_path 为空则用全局默认。
 
         torrent_bytes 有值时直接用 multipart 上传 .torrent 文件（qB 不用自己
@@ -3107,6 +3127,10 @@ class QB:
             fields["category"] = cat
         if tg:
             fields["tags"] = tg
+        if paused:
+            # qB 5.x 用 stopped，老版本用 paused；两个都带上，加完设置文件优先级再 start
+            fields["paused"] = "true"
+            fields["stopped"] = "true"
 
         ih = torrent_info_hash(torrent_bytes) if torrent_bytes else ""
         if ih:
@@ -3418,6 +3442,29 @@ class QB:
             return r.json() or []
         except Exception:
             return []
+
+    def set_file_priority(self, hash_, file_ids, priority=0):
+        """设置种子内文件优先级：0=不下载，1=正常。file_ids 为种子内文件序号。"""
+        ids = []
+        for x in file_ids or []:
+            try:
+                ids.append(str(int(x)))
+            except Exception:
+                pass
+        if not ids:
+            return True, "ok"
+        try:
+            r = self.s.post(
+                f"{self.base}/api/v2/torrents/filePrio",
+                data={"hash": str(hash_ or ""), "id": "|".join(ids),
+                      "priority": str(int(priority))},
+                timeout=30,
+            )
+        except Exception as e:
+            return False, str(e)
+        if r.status_code == 200:
+            return True, "ok"
+        return False, f"HTTP {r.status_code} {(r.text or '')[:100]}"
 
     def rename_file(self, hash_, old_path, new_path):
         """把种子内的文件改名。
@@ -5157,6 +5204,7 @@ def parse_torrent_meta(body):
         "file_count": 0, "video_count": 0,
         "episode_start": None, "episode_end": None, "episode_count": 0,
         "is_collection": False, "suggest_kind": "movie",
+        "files": [],
     }
     if not body:
         return out
@@ -5184,37 +5232,58 @@ def parse_torrent_meta(body):
                 return seg.decode("utf-8", "replace")
         return str(seg)
 
-    video_paths = []
+    video_infos = []
     try:
         if info.get(b"length") is not None:
             out["file_count"] = 1
             out["size"] = int(info.get(b"length") or 0)
             if out["name"].lower().endswith(_VIDEO_EXTS):
-                video_paths.append(out["name"])
+                video_infos.append({
+                    "index": 0, "path": out["name"],
+                    "size": int(info.get(b"length") or 0),
+                })
         else:
             files = [f for f in (info.get(b"files") or []) if isinstance(f, dict)]
             out["file_count"] = len(files)
             total = 0
-            for f in files:
-                total += int(f.get(b"length") or 0)
+            for fidx, f in enumerate(files):
+                flen = int(f.get(b"length") or 0)
+                total += flen
                 parts = f.get(b"path.utf-8") or f.get(b"path") or []
                 rel = "/".join(_dec(x) for x in parts)
                 if rel.lower().endswith(_VIDEO_EXTS):
-                    video_paths.append(rel)
+                    video_infos.append({"index": fidx, "path": rel, "size": flen})
             out["size"] = total
     except Exception:
         pass
 
+    video_paths = [v["path"] for v in video_infos]
     out["video_count"] = len(video_paths)
-    # 从种子内视频文件名统计集数范围（如 S01E66~S01E87 → 66–87）
+    # 从种子内视频文件名统计集数范围（如 S01E66~S01E87 → 66–87），
+    # 同时保留每个视频的种子内文件序号（qB filePrio 按这个序号跳过未选文件）。
     ep_nums = []
-    for v in video_paths:
+    files_out = []
+    for v in video_infos:
         try:
-            parsed = parse_collection_episode(v)
+            parsed = parse_collection_episode(v["path"])
         except Exception:
             parsed = None
-        if parsed and parsed[1] is not None:
-            ep_nums.append(int(parsed[1]))
+        s_no = parsed[0] if parsed else None
+        e_no = parsed[1] if parsed else None
+        if e_no is not None:
+            ep_nums.append(int(e_no))
+        files_out.append({
+            "index": v["index"],
+            "path": v["path"],
+            "name": os.path.basename(v["path"]),
+            "size": v.get("size") or 0,
+            "season": s_no,
+            "episode": e_no,
+        })
+    files_out.sort(key=lambda x: (x["episode"] is None, x["season"] or 0,
+                                  x["episode"] if x["episode"] is not None else 0,
+                                  x["index"]))
+    out["files"] = files_out
     if ep_nums:
         out["episode_start"] = min(ep_nums)
         out["episode_end"] = max(ep_nums)
@@ -5614,6 +5683,7 @@ def api_manual_parse():
             "episode_start": meta.get("episode_start"),
             "episode_end": meta.get("episode_end"),
             "episode_count": meta.get("episode_count") or 0,
+            "files": meta.get("files") or [],
             "ext": meta.get("ext") or ".mkv",
             "kind": kind,
             "title": title,
@@ -5702,6 +5772,13 @@ def api_manual_add():
             if k not in ("movie", "collection"):
                 k = "movie"
             ar = it.get("auto_rename")
+            sel_raw = it.get("files")
+            selected_files = None
+            if isinstance(sel_raw, list):
+                try:
+                    selected_files = sorted({int(x) for x in sel_raw})
+                except Exception:
+                    selected_files = []
             work.append({
                 "link": link,
                 "token": str(it.get("token") or "").strip(),
@@ -5709,6 +5786,7 @@ def api_manual_add():
                 "title": str(it.get("title") or "").strip(),
                 "tmdb_id": str(it.get("tmdb_id") or "").strip(),
                 "auto_rename": auto_rename_default if ar is None else bool(ar),
+                "selected_files": selected_files,
             })
         if not work:
             return jsonify({"ok": False, "msg": "请先解析链接并确认要下载的种子"})
@@ -5721,7 +5799,7 @@ def api_manual_add():
         work = [{
             "link": l, "token": "", "kind": kind_default,
             "title": title_default, "tmdb_id": tmdb_default,
-            "auto_rename": auto_rename_default,
+            "auto_rename": auto_rename_default, "selected_files": None,
         } for l in links]
     # 去重保持顺序
     seen_links = set()
@@ -5771,6 +5849,32 @@ def api_manual_add():
                 continue
         meta = parse_torrent_meta(body)
         tname = meta["name"] or cached_name or title_override or f"manual-{int(time.time())}"
+        # 勾选部分文件下载：chosen 为选中的种子内视频文件序号；全部选中时不走跳过逻辑
+        meta_files = meta.get("files") or []
+        label_meta = meta
+        partial_sel = None
+        selected_files = w.get("selected_files")
+        if selected_files is not None and meta_files:
+            valid_idx = {int(f["index"]) for f in meta_files}
+            chosen = [i for i in selected_files if i in valid_idx]
+            if not chosen:
+                r["msg"] = "请至少选择一集要下载的内容"
+                results.append(r)
+                continue
+            if len(chosen) < len(valid_idx):
+                partial_sel = set(chosen)
+                sel_f = [f for f in meta_files if int(f["index"]) in partial_sel]
+                eps = [int(f["episode"]) for f in sel_f if f.get("episode") is not None]
+                label_meta = dict(meta)
+                label_meta["video_count"] = len(sel_f)
+                if eps:
+                    label_meta["episode_start"] = min(eps)
+                    label_meta["episode_end"] = max(eps)
+                    label_meta["episode_count"] = len(set(eps))
+                else:
+                    label_meta["episode_start"] = None
+                    label_meta["episode_end"] = None
+                    label_meta["episode_count"] = 0
         tmdb_info = None
         if kind == "movie":
             if tmdb_override.isdigit():
@@ -5830,6 +5934,7 @@ def api_manual_add():
                 tags=tags,
                 torrent_bytes=body,
                 torrent_filename=f"manual-{hashlib.md5(used_link.encode('utf-8')).hexdigest()[:10]}.torrent",
+                paused=bool(partial_sel),
             )
         except Exception as e:
             ok, msg, hashes = False, str(e), []
@@ -5847,6 +5952,36 @@ def api_manual_add():
         existing = getattr(qb, "add_existing", None) or {}
 
         h0 = hashes[0] if hashes else ""
+        # 部分下载：种子是挂着暂停加进去的，先跳过未选文件，再恢复下载
+        if not existed and partial_sel:
+            h_sel = h0 or torrent_info_hash(body)
+            fl_now = []
+            try:
+                fl_now = qb.files(h_sel) or []
+            except Exception:
+                fl_now = []
+            total_n = len(fl_now) or int(meta.get("file_count") or 0)
+            skip_ids = [i for i in range(total_n) if i not in partial_sel]
+            if skip_ids:
+                ok_p, msg_p = False, ""
+                for _ in range(3):
+                    try:
+                        ok_p, msg_p = qb.set_file_priority(h_sel, skip_ids, 0)
+                    except Exception as e:
+                        ok_p, msg_p = False, str(e)
+                    if ok_p:
+                        break
+                    time.sleep(0.4)
+                if not ok_p:
+                    log(f"合集「{title}」设置部分下载失败（可能仍下载全部）：{msg_p}",
+                        "WARN", "手动")
+            try:
+                ok_s, msg_s = qb.start(h_sel)
+                if not ok_s:
+                    log(f"合集「{title}」恢复下载失败：{msg_s}", "WARN", "手动")
+            except Exception as e:
+                log(f"合集「{title}」恢复下载异常：{e}", "WARN", "手动")
+            h0 = h_sel
         guid = "manual:" + (h0 or hashlib.md5(link.encode("utf-8")).hexdigest())
         # 展示元数据（标签 / 干净标题 / 类型 / 季号）跟着 qB hash 存一份，
         # 下载页按标签分组、组内按季排序、卡片显示干净片名都靠它。
@@ -5863,7 +5998,7 @@ def api_manual_add():
                 init_label = _manual_initial_qb_label(
                     kind,
                     clean_title if kind == "collection" else title,
-                    tname, season, meta,
+                    tname, season, label_meta,
                 )
                 if init_label:
                     qb.rename_torrent(meta_hash, init_label)

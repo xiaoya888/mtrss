@@ -465,6 +465,52 @@
   .ml-chip.warn{color:#b45309; border-color:rgba(245,158,11,.4); background:rgba(245,158,11,.12)}
   [data-theme="dark"] .ml-chip.warn{color:#fcd34d}
   .ml-chip.ok{color:var(--ok); border-color:rgba(52,211,153,.35); background:rgba(52,211,153,.1)}
+  .ml-chip-btn{display:inline-flex; align-items:center; gap:4px; cursor:pointer; font:inherit; font-size:10.5px;
+    line-height:1.6; color:var(--brand); background:var(--brand-soft); border:1px solid var(--brand-line);
+    padding:1.5px 9px; border-radius:999px; box-shadow:none; white-space:nowrap}
+  .ml-chip-btn:hover{border-color:var(--brand); filter:brightness(1.03)}
+  .ml-chip-btn .ml-chip-caret{font-style:normal; font-size:9px; opacity:.85; margin-left:1px}
+  .ml-chip-btn.sel{background:var(--brand); color:#fff; border-color:var(--brand)}
+  .ml-chip-btn.sel .ml-chip-caret{opacity:.95}
+  /* 集数选择弹窗 */
+  .ep-mask{position:fixed; inset:0; z-index:320; display:none; align-items:center; justify-content:center;
+    padding:16px; background:rgba(10,14,22,.5); backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px)}
+  .ep-mask.show{display:flex; animation:cfFade .16s ease-out}
+  .ep-box{width:min(540px,100%); max-height:min(84vh,640px); display:flex; flex-direction:column; overflow:hidden;
+    background:var(--app-surface-strong); color:var(--text); border:1px solid var(--app-border);
+    border-radius:18px; box-shadow:0 24px 64px rgba(0,0,0,.4), var(--app-inner-highlight);
+    backdrop-filter:blur(22px) saturate(150%); -webkit-backdrop-filter:blur(22px) saturate(150%)}
+  .ep-head{display:flex; align-items:flex-start; gap:10px; padding:16px 18px 10px; flex:none}
+  .ep-head h3{margin:0; font-size:16px; font-weight:700; letter-spacing:-.01em}
+  .ep-sub{margin:4px 0 0; font-size:11.5px; color:var(--dim); line-height:1.45; overflow-wrap:anywhere}
+  .ep-x{margin-left:auto; flex:none; border:none; background:var(--fill-light); color:var(--dim);
+    width:28px; height:28px; border-radius:50%; cursor:pointer; font-size:13px; line-height:1; box-shadow:none}
+  .ep-x:hover{color:var(--text); background:var(--app-border)}
+  .ep-tools{display:flex; align-items:center; gap:8px; padding:0 18px 10px; flex:none; flex-wrap:wrap}
+  .ep-tool{height:28px; padding:0 10px; border-radius:8px; font-size:11.5px; font-weight:600;
+    background:var(--fill-lighter); color:var(--text); border:1px solid var(--app-border); cursor:pointer; box-shadow:none}
+  .ep-tool:hover{border-color:var(--brand-line); color:var(--brand)}
+  .ep-count{margin-left:auto; font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums}
+  .ep-list{flex:1 1 auto; overflow:auto; padding:2px 12px 8px; display:flex; flex-direction:column; gap:6px;
+    min-height:80px; -webkit-overflow-scrolling:touch}
+  .ep-row{display:flex; align-items:center; gap:9px; padding:9px 10px; border-radius:10px;
+    border:1px solid var(--app-border); background:var(--fill-lighter); cursor:pointer;
+    transition:border-color .15s, background-color .15s}
+  .ep-row:has(.ep-cb:checked){border-color:var(--brand-line); background:var(--brand-soft)}
+  .ep-cb{flex:none; width:16px; height:16px; margin:0; accent-color:var(--brand); cursor:pointer}
+  .ep-main{flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:1px}
+  .ep-no{font-size:12.5px; font-weight:650; line-height:1.45}
+  .ep-file{font-size:10.5px; color:var(--dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:block}
+  .ep-size{flex:none; font-size:10.5px; color:var(--dim); font-variant-numeric:tabular-nums}
+  .ep-foot{display:flex; gap:10px; padding:12px 18px 16px; flex:none; border-top:1px solid var(--app-border)}
+  .ep-foot button{flex:1; height:38px; border-radius:10px}
+  .ep-foot button.primary{background:linear-gradient(180deg,#ea7250,#d9583a); color:#fff; border-color:#e86843}
+  .ep-foot button.primary:disabled{opacity:.5; cursor:not-allowed}
+  @media(max-width:560px){
+    .ep-mask{padding:12px; align-items:flex-end}
+    .ep-box{border-radius:18px 18px 14px 14px; max-height:86vh}
+    .ep-size{display:none}
+  }
   .ml-item .field{gap:5px}
   .ml-item .field label{font-size:11.5px}
   .ml-item .field-row{grid-template-columns:1.15fr 1fr}
@@ -2482,6 +2528,8 @@ let MANUAL_ITEMS = [];
 let MANUAL_PARSE_FAILS = [];
 let MANUAL_DONE_OK = false;
 let MANUAL_DONE_TITLE = '';
+let EP_PICK_IDX = -1;
+let EP_PICK_DRAFT = null;
 
 function fmtBytes(n){
   n = Number(n) || 0;
@@ -2558,11 +2606,13 @@ function cancelManualTokens(items){
   (items || []).forEach(it=>{ if(it) it.token = ''; });
 }
 function closeManualModal(){
+  closeEpPicker();
   cancelManualTokens(MANUAL_ITEMS);
   const mask = document.getElementById('manualModalMask');
   if(mask) mask.classList.remove('show');
 }
 function manualResetToInput(){
+  closeEpPicker();
   cancelManualTokens(MANUAL_ITEMS);
   MANUAL_ITEMS = []; MANUAL_PARSE_FAILS = []; MANUAL_DONE_OK = false; MANUAL_DONE_TITLE = '';
   const ta = document.getElementById('ml_links'); if(ta) ta.value = '';
@@ -2578,6 +2628,7 @@ function manualResetToInput(){
 }
 function manualBackToInput(){
   // 点「上一步 / 返回」没有提交下载：立即释放服务端暂存的种子字节
+  closeEpPicker();
   cancelManualTokens(MANUAL_ITEMS);
   const p = document.getElementById('ml_parse_result');
   if(p) p.innerHTML = '';
@@ -2628,11 +2679,21 @@ async function parseManualLinks(){
       episode_start: Number(x.episode_start) || 0,
       episode_end: Number(x.episode_end) || 0,
       episode_count: Number(x.episode_count) || 0,
+      files: (Array.isArray(x.files) ? x.files : []).map(f=>({
+        index: Number(f.index),
+        path: String(f.path || ''),
+        name: String(f.name || ''),
+        size: Number(f.size) || 0,
+        season: Number(f.season) || 0,
+        episode: Number(f.episode) || 0,
+      })).filter(f=>Number.isFinite(f.index)),
+      selected_files: null,
       refreshed: !!x.refreshed,
       existed: !!x.existed,
       existing: x.existing || null,
       match_state: x.tmdb_id ? '' : (x.msg || '')
     }));
+    MANUAL_ITEMS.forEach(it=>{ it.selected_files = (it.files || []).map(f=>f.index); });
     MANUAL_PARSE_FAILS = bad;
     if(box) box.innerHTML = '';
     renderManualConfirm();
@@ -2650,6 +2711,107 @@ async function parseManualLinks(){
   }finally{
     if(btn){ btn.disabled = false; btn.textContent = '解析链接'; }
   }
+}
+// ---- 手动添加：集数选择弹窗（点击「第 x–y 集（共 n 集）」弹出，默认全选） ----
+function manualSelectedFileSet(it){
+  const fs = it.files || [];
+  if(!Array.isArray(it.selected_files)) return new Set(fs.map(f=>String(f.index)));
+  return new Set(it.selected_files.map(x=>String(x)));
+}
+function manualEpChipLabel(it){
+  const fs = it.files || [];
+  const sel = manualSelectedFileSet(it);
+  const chosen = fs.filter(f=>sel.has(String(f.index)));
+  if(chosen.length < fs.length){
+    const eps = chosen.map(f=>Number(f.episode)).filter(n=>Number.isFinite(n) && n > 0);
+    if(eps.length){
+      const lo = Math.min.apply(null, eps), hi = Math.max.apply(null, eps);
+      const range = hi > lo ? `第 ${lo}–${hi} 集` : `第 ${lo} 集`;
+      return `已选 ${range}（${chosen.length}/${fs.length} 集）`;
+    }
+    return `已选 ${chosen.length}/${fs.length} 个文件`;
+  }
+  const epTxt = (it.episode_end && it.episode_end !== it.episode_start)
+    ? `第 ${it.episode_start}–${it.episode_end} 集` : `第 ${it.episode_start} 集`;
+  const epCnt = it.episode_count > 1 ? `（共 ${it.episode_count} 集）` : '';
+  return epTxt + epCnt;
+}
+function epPickerSyncCount(){
+  const it = MANUAL_ITEMS[EP_PICK_IDX];
+  const total = (it && it.files) ? it.files.length : 0;
+  const n = EP_PICK_DRAFT ? EP_PICK_DRAFT.size : 0;
+  const cnt = document.getElementById('epPickCount');
+  if(cnt) cnt.textContent = `已选 ${n} / ${total} 集`;
+  const ok = document.getElementById('epPickOk');
+  if(ok){
+    ok.disabled = n === 0;
+    ok.textContent = n ? `确定（已选 ${n} 集）` : '请至少选择一集';
+  }
+}
+function openEpPicker(idx){
+  const it = MANUAL_ITEMS[idx];
+  const fs = (it && it.files) || [];
+  if(!it || !fs.length) return;
+  EP_PICK_IDX = idx;
+  EP_PICK_DRAFT = manualSelectedFileSet(it);
+  const sub = document.getElementById('epPickSub');
+  if(sub) sub.textContent = `${it.title || it.torrent_name || '剧集'} · 共 ${fs.length} 个视频文件`;
+  const list = document.getElementById('epPickList');
+  if(list){
+    list.innerHTML = fs.map(f=>{
+      const id = String(f.index);
+      const epNo = Number(f.episode);
+      const hasEp = Number.isFinite(epNo) && epNo > 0;
+      const label = hasEp ? `第 ${epNo} 集` : (f.name || f.path || ('文件 ' + id));
+      const fileLine = hasEp && f.name ? `<span class="ep-file mono" title="${esc(f.path || f.name)}">${esc(f.name)}</span>` : '';
+      const sz = f.size ? `<span class="ep-size">${esc(fmtBytes(f.size))}</span>` : '';
+      return `<label class="ep-row" data-idx="${esc(id)}">
+        <input type="checkbox" class="ep-cb" value="${esc(id)}" ${EP_PICK_DRAFT.has(id) ? 'checked' : ''} onchange="toggleEpPick(this)">
+        <span class="ep-main"><span class="ep-no">${esc(label)}</span>${fileLine}</span>
+        ${sz}
+      </label>`;
+    }).join('');
+  }
+  epPickerSyncCount();
+  const mask = document.getElementById('epPickMask');
+  if(mask) mask.classList.add('show');
+  if(list) list.scrollTop = 0;
+}
+function toggleEpPick(el){
+  if(!el || !EP_PICK_DRAFT) return;
+  const id = String(el.value);
+  if(el.checked) EP_PICK_DRAFT.add(id); else EP_PICK_DRAFT.delete(id);
+  epPickerSyncCount();
+}
+function epPickerAll(on){
+  const list = document.getElementById('epPickList');
+  if(!list || !EP_PICK_DRAFT) return;
+  list.querySelectorAll('.ep-cb').forEach(cb=>{
+    cb.checked = !!on;
+    const id = String(cb.value);
+    if(on) EP_PICK_DRAFT.add(id); else EP_PICK_DRAFT.delete(id);
+  });
+  epPickerSyncCount();
+}
+function applyEpPicker(){
+  const it = MANUAL_ITEMS[EP_PICK_IDX];
+  if(!it || !EP_PICK_DRAFT || !EP_PICK_DRAFT.size){
+    toast('请至少选择一集要下载的内容', 'err');
+    return;
+  }
+  it.selected_files = (it.files || [])
+    .filter(f=>EP_PICK_DRAFT.has(String(f.index)))
+    .map(f=>f.index);
+  const n = it.selected_files.length, total = (it.files || []).length;
+  closeEpPicker();
+  renderManualConfirm();
+  if(n < total) toast(`已选择下载 ${n} / ${total} 集，点「确认并开始下载」后生效`, 'ok');
+}
+function closeEpPicker(){
+  EP_PICK_IDX = -1;
+  EP_PICK_DRAFT = null;
+  const mask = document.getElementById('epPickMask');
+  if(mask) mask.classList.remove('show');
 }
 function manualMatchHtml(it){
   const tid = String(it.tmdb_id || '').trim();
@@ -2741,12 +2903,23 @@ function renderManualConfirm(){
   const listHtml = MANUAL_ITEMS.map((it, idx)=>{
     const kindLabel = it.kind === 'collection' ? '合集 / 剧集' : '电影';
     const chips = [`<span class="ml-chip">${esc(fmtBytes(it.size))}</span>`];
-    if(it.video_count) chips.push(`<span class="ml-chip">${it.video_count} 个视频 / 共 ${it.file_count} 个文件</span>`);
+    const mFiles = it.files || [];
+    const pickable = it.kind === 'collection' && mFiles.length > 1;
+    if(it.video_count){
+      if(pickable && !it.episode_start){
+        chips.push(`<button type="button" class="ml-chip ml-chip-btn" id="ml_ep_chip_${idx}" onclick="openEpPicker(${idx})" title="点击选择要下载的文件">${it.video_count} 个视频 / 共 ${it.file_count} 个文件<i class="ml-chip-caret">▾</i></button>`);
+      }else{
+        chips.push(`<span class="ml-chip">${it.video_count} 个视频 / 共 ${it.file_count} 个文件</span>`);
+      }
+    }
     if(it.episode_start){
-      const epTxt = (it.episode_end && it.episode_end !== it.episode_start)
-        ? `第 ${it.episode_start}–${it.episode_end} 集` : `第 ${it.episode_start} 集`;
-      const epCnt = it.episode_count > 1 ? `（共 ${it.episode_count} 集）` : '';
-      chips.push(`<span class="ml-chip">${epTxt}${epCnt}</span>`);
+      const epLabel = manualEpChipLabel(it);
+      if(pickable){
+        const partial = Array.isArray(it.selected_files) && it.selected_files.length < mFiles.length;
+        chips.push(`<button type="button" class="ml-chip ml-chip-btn${partial ? ' sel' : ''}" id="ml_ep_chip_${idx}" onclick="openEpPicker(${idx})" title="点击选择要下载的集数" aria-label="选择要下载的集数">${esc(epLabel)}<i class="ml-chip-caret">▾</i></button>`);
+      }else{
+        chips.push(`<span class="ml-chip">${esc(epLabel)}</span>`);
+      }
     }
     if(it.season) chips.push(`<span class="ml-chip">第 ${esc(String(it.season))} 季</span>`);
     if(it.refreshed) chips.push('<span class="ml-chip ok">原直链已自动刷新</span>');
@@ -2874,10 +3047,16 @@ async function submitManualAdd(){
   const box = document.getElementById('ml_result');
   if(btn){ btn.disabled = true; btn.textContent = '正在添加…'; }
   if(box) box.innerHTML = '<div class="ml-res">正在把种子推送到 qBittorrent，请稍候…</div>';
-  const items = MANUAL_ITEMS.map(it=>({
-    link: it.link, token: it.token, kind: it.kind,
-    title: it.title, tmdb_id: it.tmdb_id
-  }));
+  const items = MANUAL_ITEMS.map(it=>{
+    const m = {
+      link: it.link, token: it.token, kind: it.kind,
+      title: it.title, tmdb_id: it.tmdb_id
+    };
+    if(Array.isArray(it.selected_files) && (it.files || []).length > 1){
+      m.files = it.selected_files.slice();
+    }
+    return m;
+  });
   try{
     const r = await api('/api/manual/add', {
       method:'POST',
@@ -6050,6 +6229,28 @@ window.addEventListener('hashchange', ()=>{
     <div class="sheet-foot" id="mlFootDone" style="display:none">
       <button type="button" id="mlDoneSecondary" onclick="manualDoneSecondary()">再添加一个</button>
       <button type="button" class="primary" id="mlDonePrimary" onclick="manualDonePrimary()">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="ep-mask" id="epPickMask" onclick="if(event.target===this) closeEpPicker()">
+  <div class="ep-box" role="dialog" aria-modal="true" aria-labelledby="epPickTitle">
+    <div class="ep-head">
+      <div style="min-width:0">
+        <h3 id="epPickTitle">选择要下载的集数</h3>
+        <p class="ep-sub" id="epPickSub"></p>
+      </div>
+      <button type="button" class="ep-x" onclick="closeEpPicker()" aria-label="关闭">✕</button>
+    </div>
+    <div class="ep-tools">
+      <button type="button" class="ep-tool" onclick="epPickerAll(true)">全选</button>
+      <button type="button" class="ep-tool" onclick="epPickerAll(false)">全不选</button>
+      <span class="ep-count" id="epPickCount"></span>
+    </div>
+    <div class="ep-list" id="epPickList"></div>
+    <div class="ep-foot">
+      <button type="button" onclick="closeEpPicker()">取消</button>
+      <button type="button" class="primary" id="epPickOk" onclick="applyEpPicker()">确定</button>
     </div>
   </div>
 </div>
