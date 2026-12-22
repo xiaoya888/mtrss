@@ -2625,6 +2625,9 @@ async function parseManualLinks(){
       size: x.size || 0,
       file_count: x.file_count || 0,
       video_count: x.video_count || 0,
+      episode_start: Number(x.episode_start) || 0,
+      episode_end: Number(x.episode_end) || 0,
+      episode_count: Number(x.episode_count) || 0,
       refreshed: !!x.refreshed,
       existed: !!x.existed,
       existing: x.existing || null,
@@ -2739,6 +2742,12 @@ function renderManualConfirm(){
     const kindLabel = it.kind === 'collection' ? '合集 / 剧集' : '电影';
     const chips = [`<span class="ml-chip">${esc(fmtBytes(it.size))}</span>`];
     if(it.video_count) chips.push(`<span class="ml-chip">${it.video_count} 个视频 / 共 ${it.file_count} 个文件</span>`);
+    if(it.episode_start){
+      const epTxt = (it.episode_end && it.episode_end !== it.episode_start)
+        ? `第 ${it.episode_start}–${it.episode_end} 集` : `第 ${it.episode_start} 集`;
+      const epCnt = it.episode_count > 1 ? `（共 ${it.episode_count} 集）` : '';
+      chips.push(`<span class="ml-chip">${epTxt}${epCnt}</span>`);
+    }
     if(it.season) chips.push(`<span class="ml-chip">第 ${esc(String(it.season))} 季</span>`);
     if(it.refreshed) chips.push('<span class="ml-chip ok">原直链已自动刷新</span>');
     if(it.existed){

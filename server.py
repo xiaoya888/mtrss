@@ -5070,6 +5070,7 @@ def parse_torrent_meta(body):
     out = {
         "name": "", "size": 0, "ext": ".mkv",
         "file_count": 0, "video_count": 0,
+        "episode_start": None, "episode_end": None, "episode_count": 0,
         "is_collection": False, "suggest_kind": "movie",
     }
     if not body:
@@ -5120,6 +5121,19 @@ def parse_torrent_meta(body):
         pass
 
     out["video_count"] = len(video_paths)
+    # 从种子内视频文件名统计集数范围（如 S01E66~S01E87 → 66–87）
+    ep_nums = []
+    for v in video_paths:
+        try:
+            parsed = parse_collection_episode(v)
+        except Exception:
+            parsed = None
+        if parsed and parsed[1] is not None:
+            ep_nums.append(int(parsed[1]))
+    if ep_nums:
+        out["episode_start"] = min(ep_nums)
+        out["episode_end"] = max(ep_nums)
+        out["episode_count"] = len(set(ep_nums))
     if video_paths:
         m_ext = re.search(r"(\.[A-Za-z0-9]{2,5})$", video_paths[0])
         if m_ext and m_ext.group(1).lower() in _VIDEO_EXTS:
@@ -5512,6 +5526,9 @@ def api_manual_parse():
             "size": meta.get("size") or 0,
             "file_count": meta.get("file_count") or 0,
             "video_count": meta.get("video_count") or 0,
+            "episode_start": meta.get("episode_start"),
+            "episode_end": meta.get("episode_end"),
+            "episode_count": meta.get("episode_count") or 0,
             "ext": meta.get("ext") or ".mkv",
             "kind": kind,
             "title": title,
