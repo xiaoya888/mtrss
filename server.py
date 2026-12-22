@@ -926,6 +926,75 @@ def parse_collection_episode(rel_path, default_season=None):
     return None
 
 
+def _ep_range_label(start, end):
+    """格式化集数范围：第66-87集 / 第66集；无集数返回空。"""
+    try:
+        lo = int(start or 0)
+    except Exception:
+        lo = 0
+    try:
+        hi = int(end or 0)
+    except Exception:
+        hi = 0
+    if lo <= 0:
+        return ""
+    if hi > lo:
+        return f"第{lo}-{hi}集"
+    return f"第{lo}集"
+
+
+def _collection_qb_label(title, season, rng=""):
+    """合集在 qB 里的显示名：「片名 第一季 合集（第66-87集）」。"""
+    label = (title or "").strip()
+    season_i = season if isinstance(season, int) and season > 0 else None
+    if label and season_i and not detect_season(label):
+        label = f"{label} 第{int_to_cn(season_i)}季"
+    if label and not label.endswith("合集"):
+        label += " 合集"
+    if label and rng:
+        label = f"{label}（{rng}）"
+    return label
+
+
+def _single_episode_qb_label(title, season, episode):
+    """单集剧集在 qB 里的显示名：「片名 第一季 第66集」。"""
+    base = (title or "").strip()
+    if not base or not episode:
+        return ""
+    try:
+        ep = int(episode)
+    except Exception:
+        return ""
+    season_i = season if isinstance(season, int) and season > 0 else None
+    if season_i and not detect_season(base):
+        base = f"{base} 第{int_to_cn(season_i)}季"
+    return f"{base} 第{ep}集"
+
+
+def _manual_initial_qb_label(kind, title, tname, season, meta):
+    """手动添加成功后立即写入 qB 的任务显示名。
+
+    合集 →「片名 第一季 合集（第66-87集）」；
+    单集剧集（1 个视频且集数范围只有一集）→「片名 第一季 第66集」；
+    电影 / 识别不出集数 → 空字符串（保持种子原名）。
+    """
+    meta = meta or {}
+    if kind == "collection":
+        rng = _ep_range_label(meta.get("episode_start"), meta.get("episode_end"))
+        return _collection_qb_label(title, season, rng)
+    try:
+        vs = int(meta.get("video_count") or 0)
+    except Exception:
+        vs = 0
+    es = meta.get("episode_start")
+    ee = meta.get("episode_end")
+    if vs == 1 and es and es == ee:
+        snum = season if isinstance(season, int) and season > 0 else detect_season(title or "", tname or "")
+        base = strip_season_title(title or "") or (title or "").strip()
+        return _single_episode_qb_label(base, snum, es)
+    return ""
+
+
 def _collection_episode_range(files, default_season=None):
     """从合集文件列表统计集数范围（如「第66-87集」），用于 qB 任务显示名。"""
     eps = []
@@ -955,15 +1024,8 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
     """
     msgs = []
     season_i = season if isinstance(season, int) and season > 0 else None
-    # 1) qB 任务列表显示名：带上季号 + 合集（「镇魂街 第二季 合集」），标题已含季号则不重复
-    label = (title or "").strip()
-    if label and season_i and not detect_season(label):
-        label = f"{label} 第{int_to_cn(season_i)}季"
-    if label and not label.endswith("合集"):
-        label += " 合集"
-    rng = _collection_episode_range(fl, season_i)
-    if label and rng:
-        label = f"{label}（{rng}）"
+    # 1) qB 任务列表显示名：季号 + 合集 + 集数范围（「大主宰 第一季 合集（第66-87集）」）
+    label = _collection_qb_label(title, season_i, _collection_episode_range(fl, season_i))
     cur_name = (t.get("name") or "").strip()
     if label and cur_name != label:
         ok, msg = qb.rename_torrent(h, label)
@@ -5792,6 +5854,19 @@ def api_manual_add():
         if meta_hash:
             try:
                 save_task_meta(meta_hash, group_tag, title, kind, season)
+            except Exception:
+                pass
+        # 添加成功立即把 qB 任务名改成可读的范围名（下载中就能在 qB 里看到）；
+        # 只改任务显示名，不动 info hash / 磁盘路径。失败不要紧，下完后自动重命名会再处理。
+        if not existed and meta_hash:
+            try:
+                init_label = _manual_initial_qb_label(
+                    kind,
+                    clean_title if kind == "collection" else title,
+                    tname, season, meta,
+                )
+                if init_label:
+                    qb.rename_torrent(meta_hash, init_label)
             except Exception:
                 pass
         # 已存在的任务不再重复记一条历史，避免下载页出现重复记录
