@@ -1933,8 +1933,15 @@ def _iter_bracket_segments(text):
 def _clean_suggest_alias(s):
     """把候选别名清洗成干净的番剧名（去前缀、季集、年番、日文假名别名）。"""
     s = re.sub(r"\s+", " ", s or "").strip(" -_·:：")
-    # 括号被截断 / 多层嵌套时，首尾残留的左/右括号都先清掉
-    _wrap_chars = " -_·:：[]【】（）()「」『』"
+    # 标题末尾附带的画质/语种词（「3D神偷奶爸2 3D」→「3D神偷奶爸2」）
+    s = re.sub(r"\s+(?:3D|4K|8K|UHD|HDR|SDR|IMAX)\s*$", "", s, flags=re.I)
+    # 地区别名后缀（「(港)」「(台)」「(港/台)」）直接去掉，别留下半个括号
+    s = re.sub(
+        r"\s*[（(]\s*(?:港|台|港台|台版|港版|内地|大陆|美|英|日|韩)"
+        r"(?:\s*[/／、]\s*(?:港|台))?\s*[）)]\s*$",
+        "", s)
+    # 首尾残留的方括号/装饰符清掉（圆括号单独处理，保留完整的「(下)」这类标题）
+    _wrap_chars = " -_·:：[]【】「」『』"
     s = re.sub(r"^(?:\s*[\[【][^\]】]{1,24}[\]】])+\s*", "", s)
     s = s.lstrip(_wrap_chars)
     s = s.rstrip(_wrap_chars)
@@ -1958,7 +1965,58 @@ def _clean_suggest_alias(s):
     s = s.rstrip(_wrap_chars)
     # 去掉末尾假名别名（如「… 魔法少女リリカルなのは」「… 野生のラスボスが…」）
     s = re.sub(r"\s+[\u4e00-\u9fff\u3040-\u30ff]*[\u3040-\u30ff][\u3040-\u30ffー・A-Za-z0-9！!?？\s]*$", "", s)
+    # 圆括号不配对时只清残片：开头多余的右括号、末尾未闭合的左括号
+    s = re.sub(r"^[)）]+", "", s)
+    if s.count("(") > s.count(")") or s.count("（") > s.count("）"):
+        s = re.sub(r"\s*[（(][^（()）]*$", "", s)
     return re.sub(r"\s+", " ", s).strip(_wrap_chars)
+
+
+def _split_alias_parts(seg):
+    """按 | / 拆别名，括号里的斜杠（如「(港/台)」）不当分隔符。"""
+    parts, buf, depth = [], [], 0
+    for ch in seg or "":
+        if ch in "([（【「":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]）】」":
+            if depth:
+                depth -= 1
+            buf.append(ch)
+        elif ch in "/／|｜" and depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return [p.strip() for p in parts if p.strip()]
+
+
+_META_LABEL_WORDS = (
+    "字幕", "中字", "音轨", "音效", "双语", "多语", "简繁", "简中", "繁中",
+    "内封", "内嵌", "外挂", "国语", "粤语", "英语", "日语", "韩语", "台配", "国配",
+    "帧率", "修复版", "特效", "水印", "花絮", "导演", "主演", "配音", "声优",
+    "类型", "类别", "集数", "片长", "语言", "地区", "简介", "年番", "连载",
+)
+
+
+def _is_category_label(c):
+    """判断候选是否只是站点分类/标签/字幕等元数据，不是片名。"""
+    c = (c or "").strip()
+    base = re.sub(r"\s*[（(][^（）()]*[）)]?\s*$", "", c).strip()
+    if not base:
+        return True
+    if base in _SERIES_STOPWORDS:
+        return True
+    if base.lower() in ("anime", "animation", "animations", "movie", "movies", "tv",
+                        "tv series", "tv show", "tv shows", "documentary", "documentaries",
+                        "music", "sports", "game", "games", "software", "books", "other"):
+        return True
+    if any(w in base for w in _META_LABEL_WORDS):
+        return True
+    if re.fullmatch(r"(?:第?\s*\d+\s*[集话話期回]|[Ss]\d+E\d+|\d+[pPiI]|N/A)", base, re.I):
+        return True
+    return False
 
 
 def _pick_suggest_alias(seg):
@@ -1968,16 +2026,15 @@ def _pick_suggest_alias(seg):
     优先挑不含假名（纯中文）的候选，避免建议名变成日文、和其它条目的中文名分成两组。
     """
     cands = []
-    for raw in re.split(r"[|｜/／]", seg or ""):
+    for raw in _split_alias_parts(seg):
         c = _clean_suggest_alias(raw)
         if not c or c in _SERIES_STOPWORDS or len(c) > 48:
             continue
         # 元数据说明段（类型：/ 主演：/ 导演：…）不是片名，跳过
-        if re.match(r"^(?:类型|主演|导演|配音|声优|简介|标签|集数|片长|地区|语言|又名|状态|备注)\s*[:：]", c):
+        if re.match(r"^(?:类型|类别|主演|导演|配音|声优|简介|标签|集数|片长|地区|语言|又名|状态|备注)\s*[:：]", c):
             continue
-        # 分类 / 标签段（[国创连载] / [连载] / [日漫] 等）不是片名，跳过
-        if c in ("国创连载", "连载", "日漫", "动漫", "动画", "国漫", "电影", "剧场版",
-                 "番剧", "电视剧", "美剧", "英剧", "韩剧", "日剧", "合集", "杜比音效"):
+        # 分类 / 标签段（[国创连载] / [动漫(画)] 等）不是片名，跳过
+        if _is_category_label(c):
             continue
         cn = len(re.findall(r"[\u4e00-\u9fff]", c))
         if cn == 0:
@@ -2013,18 +2070,28 @@ def suggest_sub_title(title):
         cand = _pick_suggest_alias(seg)
         if cand:
             return cand
-    # 2) 英文标题：去掉开头连续 [发布组] 前缀，在年份/季集/分辨率前截断
+    # 2) 裸标题（如 52PT：`[Animations/动漫(画)]Superman: Red Son / 超人：赤子 | 类别：动画[14.79 GB]`）
+    #    去掉开头 [分类] 前缀、| 后的元数据、末尾标签/大小，再按 / 拆别名
     s = re.sub(r"^(?:\s*\[[^\[\]]{1,40}\])+\s*", "", t)
-    s = re.split(
-        r"\s+(?:19|20)\d{2}\b"
-        r"|\s+[Ss]\d{1,2}(?:\s*[Ee]\d{1,4})?\b"
-        r"|\s+\d{3,4}[pPiI]\b",
-        s, maxsplit=1,
-    )[0]
-    series, _, _ = parse_episode(s)
-    series = re.sub(r"\s{2,}", " ", (series or "")).strip(" -_·")
-    if series:
-        return series[:60]
+    s = re.split(r"\s*[|｜]\s*(?=[^|｜]{1,14}[:：])", s, maxsplit=1)[0]
+    s = re.sub(r"\s*(?:【[^】]*】|\[[^\]]*\]).*$", "", s)
+    norm_parts = []
+    for p in _split_alias_parts(s):
+        p = re.split(
+            r"\s+(?:19|20)\d{2}\b"
+            r"|\s+[Ss]\d{1,2}(?:\s*[Ee]\d{1,4})?\b"
+            r"|\s+\d{3,4}[pPiI]\b",
+            p, maxsplit=1,
+        )[0]
+        c = _clean_suggest_alias(p)
+        if c:
+            norm_parts.append(c)
+    picked = _pick_suggest_alias(" / ".join(norm_parts))
+    if picked:
+        return picked[:60]
+    for p in norm_parts:
+        if not _is_category_label(p):
+            return p[:60]
     # 3) 兜底：去掉所有方括号片段，截一段
     fallback = re.sub(r"\s*\[[^\]]*\]", " ", t)
     fallback = re.sub(r"\s{2,}", " ", fallback).strip()
