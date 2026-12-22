@@ -5740,7 +5740,9 @@ def api_preview():
             # 电影/合集标记只跟代表条目（item_idx，点「订阅」用的那条）走，
             # 同系列里混入一条电影/合集不会把整个分组标成电影。
 
-    suggestions = sorted(groups.values(), key=lambda g: (-g["count"], g["title"]))[:24]
+    # 不再截断到 24 部：之前单条更新的番剧（如只发 1 条）会被多版本电影挤出列表，
+    # 明明 RSS 里有却看不到；前端默认展示前 10 部，其余由「展开全部 N 部」展开。
+    suggestions = sorted(groups.values(), key=lambda g: (-g["count"], g["title"]))
     resp = jsonify({
         "ok": True,
         "total": len(items),
