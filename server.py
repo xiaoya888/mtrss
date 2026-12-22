@@ -926,6 +926,26 @@ def parse_collection_episode(rel_path, default_season=None):
     return None
 
 
+def _collection_episode_range(files, default_season=None):
+    """从合集文件列表统计集数范围（如「第66-87集」），用于 qB 任务显示名。"""
+    eps = []
+    for f in files or []:
+        name = (f.get("name") or "").replace("\\", "/").strip()
+        if not name:
+            continue
+        if not re.search(r"\.(mkv|mp4|avi|ts|m2ts|wmv|flv|mov|webm)$", os.path.basename(name), re.I):
+            continue
+        parsed = parse_collection_episode(name, default_season=default_season)
+        if parsed:
+            eps.append(parsed[1])
+    if not eps:
+        return ""
+    lo, hi = min(eps), max(eps)
+    if hi <= lo:
+        return ""
+    return f"第{lo}-{hi}集"
+
+
 def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_info, fl):
     """合集文件重命名后的收尾整理：
 
@@ -941,6 +961,9 @@ def _organize_collection_torrent(qb, row, t, h, cfg, title, tname, season, tmdb_
         label = f"{label} 第{int_to_cn(season_i)}季"
     if label and not label.endswith("合集"):
         label += " 合集"
+    rng = _collection_episode_range(fl, season_i)
+    if label and rng:
+        label = f"{label}（{rng}）"
     cur_name = (t.get("name") or "").strip()
     if label and cur_name != label:
         ok, msg = qb.rename_torrent(h, label)
