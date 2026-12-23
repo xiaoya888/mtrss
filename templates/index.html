@@ -2386,7 +2386,12 @@ function switchTab(name){
     if(typeof DL_LOADED !== 'undefined' && DL_LOADED) dlRender();
   } else stopDlPolling();
   if(name === 'home') loadHome();
-  if(name === 'subs') refreshSubsConfig();
+  if(name === 'subs'){
+    refreshSubsConfig();
+    // 订阅卡片的海报/评分来自 /api/home；刷新或直接打开订阅页时也要拉一次，
+    // 缓存里已有旧图会先显示，接口回来后再静默更新，不再出现「先空白/只剩首字，过会更图」
+    loadHome({ cardsOnly: true });
+  }
   if(name === 'settings') ensureSetTab();
   updateLogTopBtn();
   // 记到地址栏：刷新还能停在同一个页签，也能直接发链接
@@ -3202,6 +3207,35 @@ function manualDoneSecondary(){
 
 // ---------------- 订阅（卡片视图）
 let HOME_CARDS = {};        // 'title:xxx' / 'id:123' -> 海报与评分，来自 /api/home
+const HOME_CARDS_KEY = 'mtrss-home-cards-v1';
+// 把 /api/home 的订阅卡片信息（海报/评分/状态）缓到本地：刷新订阅页时首屏直接带图，不用等接口回来才补图
+function saveHomeCardsCache(subs){
+  try{
+    const slim = (subs || []).map(c=>({
+      title: c.title, tmdb_id: c.tmdb_id, poster: c.poster, vote: c.vote,
+      tmdb_status: c.tmdb_status, tmdb_total: c.tmdb_total,
+      year: c.year, tmdb_kind: c.tmdb_kind, tmdb_name: c.tmdb_name,
+      enable: c.enable, completed_at: c.completed_at, is_pack: c.is_pack,
+      pack_total: c.pack_total, is_movie: c.is_movie, auto_ended: c.auto_ended,
+      final_episode: c.final_episode, current_episode: c.current_episode, season: c.season
+    }));
+    localStorage.setItem(HOME_CARDS_KEY, JSON.stringify(slim));
+  }catch(e){}
+}
+function restoreHomeCards(){
+  try{
+    const arr = JSON.parse(localStorage.getItem(HOME_CARDS_KEY) || '[]');
+    if(!Array.isArray(arr)) return;
+    const out = {};
+    arr.forEach(c=>{
+      if(!c || typeof c !== 'object') return;
+      if(c.title) out['title:' + c.title] = c;
+      if(c.tmdb_id) out['id:' + String(c.tmdb_id)] = c;
+    });
+    if(Object.keys(out).length) HOME_CARDS = out;
+  }catch(e){}
+}
+restoreHomeCards();
 let SUB_FILTER = 'on';   // 订阅页默认先看「已启用」（未启用/已完结可点胶囊切换）
 let SUB_QUERY = '';
 
@@ -5516,7 +5550,8 @@ function homeSubCard(s){
   </div>`;
 }
 
-async function loadHome(){
+async function loadHome(opt){
+  const cardsOnly = !!(opt && opt.cardsOnly);
   try{
     const r = await api('/api/home');
     if(!r.ok) return;
@@ -5532,6 +5567,7 @@ async function loadHome(){
     HOME_CARDS = {};
     const subByTitle = {};
     ((CONFIG && CONFIG.subscriptions) || []).forEach(s=>{ if(s && s.title) subByTitle[s.title] = s; });
+    saveHomeCardsCache(r.subs || []);
     (r.subs || []).forEach(c=>{
       if(c.title) HOME_CARDS['title:' + c.title] = c;
       if(c.tmdb_id) HOME_CARDS['id:' + String(c.tmdb_id)] = c;
@@ -5554,6 +5590,9 @@ async function loadHome(){
 
     const grid = document.getElementById('homePosters');
     if(!grid) return;
+    // 订阅页只需要卡片信息，不必在首页隐藏时提前加载「今天更新」海报
+    const homePane = document.getElementById('pane-home');
+    if(cardsOnly && !(homePane && homePane.classList.contains('active'))) return;
     const list = r.today_subs || [];
     const gsig = list.length ? JSON.stringify(list.map(c=>[
       c.title, c.poster || '', c.season, c.current_episode || 0, c.vote || 0,
