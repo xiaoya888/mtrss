@@ -422,6 +422,13 @@ def db_conn():
             ts INTEGER
         )"""
     )
+    # 老库补列：task_meta.cat（手动任务的分类：动漫 / 动漫电影 / 电影 / 电视剧 / 综艺…）
+    try:
+        mcols = {r["name"] for r in conn.execute("PRAGMA table_info(task_meta)")}
+        if "cat" not in mcols:
+            conn.execute("ALTER TABLE task_meta ADD COLUMN cat TEXT")
+    except Exception:
+        pass
     # 下载任务来源：记录这个任务是从哪条 RSS 源推下来的（如 馒头 / 52PT），
     # 下载页按 hash 查出来展示；单独一张表，不干扰 task_meta 的展示元数据。
     conn.execute(
@@ -609,7 +616,7 @@ def detect_episode(text):
     return detect_season(t), None
 
 
-def save_task_meta(hash_, tag="", title="", kind="", season=None):
+def save_task_meta(hash_, tag="", title="", kind="", season=None, cat=""):
     """记录手动添加任务的展示元数据（hash 小写主键，重复添加会更新）。"""
     h = str(hash_ or "").strip().lower()
     if len(h) != 40:
@@ -617,14 +624,39 @@ def save_task_meta(hash_, tag="", title="", kind="", season=None):
     se = season if isinstance(season, int) and season > 0 else None
     conn = db_conn()
     try:
+        c = (cat or "").strip()
+        if not c:
+            # 没传分类时保留已解析出的旧值（老版本的 task_meta 记录可能已有 cat）
+            r0 = conn.execute("SELECT cat FROM task_meta WHERE hash=?", (h,)).fetchone()
+            if r0 and r0["cat"]:
+                c = str(r0["cat"] or "").strip()
         conn.execute(
-            """INSERT OR REPLACE INTO task_meta (hash, tag, title, kind, season, ts)
-               VALUES (?,?,?,?,?,?)""",
+            """INSERT OR REPLACE INTO task_meta (hash, tag, title, kind, season, ts, cat)
+               VALUES (?,?,?,?,?,?,?)""",
             (h, (tag or "").strip(), (title or "").strip(), (kind or "").strip(),
-             se, int(time.time())),
+             se, int(time.time()), c),
         )
         conn.commit()
         return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def save_task_cat(hash_, cat):
+    """只更新某个任务已解析出的分类（老任务懒补全程不清掉原有元数据）。"""
+    h = str(hash_ or "").strip().lower()
+    c = str(cat or "").strip()
+    if len(h) != 40 or not c:
+        return False
+    conn = db_conn()
+    try:
+        conn.execute("UPDATE task_meta SET cat=? WHERE hash=?", (c, h))
+        if conn.total_changes:
+            conn.commit()
+            return True
+        return False
     except Exception:
         return False
     finally:
@@ -641,7 +673,7 @@ def task_meta_map():
     try:
         conn = db_conn()
         try:
-            for r in conn.execute("SELECT hash, tag, title, kind, season FROM task_meta"):
+            for r in conn.execute("SELECT hash, tag, title, kind, season, cat FROM task_meta"):
                 h = str(r["hash"] or "").strip().lower()
                 if len(h) != 40:
                     continue
@@ -650,6 +682,7 @@ def task_meta_map():
                     "title": (r["title"] or "").strip(),
                     "kind": (r["kind"] or "").strip(),
                     "season": r["season"] if isinstance(r["season"], int) else None,
+                    "cat": (r["cat"] or "").strip() if "cat" in r.keys() else "",
                     "from_meta": True,
                 }
             for r in conn.execute(
@@ -2684,7 +2717,64 @@ def _tmdb_item(it, kind):
             }
         except Exception:
             pass
+    # 类型分类用：题材 / 语言 / 产地，以及 TV 的节目形态（Reality / Talk Show 等）
+    genres = it.get("genres")
+    if isinstance(genres, list):
+        slim_g = []
+        for g in genres:
+            if not isinstance(g, dict):
+                continue
+            try:
+                slim_g.append({"id": int(g.get("id") or 0), "name": str(g.get("name") or "")})
+            except Exception:
+                continue
+        out["genres"] = slim_g
+    if it.get("original_language"):
+        out["original_language"] = str(it.get("original_language") or "")
+    if it.get("type"):
+        out["type"] = str(it.get("type") or "")
     return out
+
+
+def tmdb_category(info, movie=None):
+    """按 TMDB 详情给出中文分类：动漫电影 / 电影 / 动漫 / 电视剧 / 综艺 / 纪录片 / 新闻。
+
+    没有 TMDB 信息时返回空串（前端不显示分类标签）。
+    """
+    if not isinstance(info, dict) or not info:
+        return ""
+    kind = "movie" if (movie is True or info.get("kind") == "movie") else "tv"
+    if movie is None and not info.get("kind"):
+        kind = "tv"
+    gids = set()
+    gnames = []
+    for g in info.get("genres") or []:
+        if isinstance(g, dict):
+            try:
+                gids.add(int(g.get("id") or 0))
+            except Exception:
+                pass
+            nm = str(g.get("name") or "")
+            if nm:
+                gnames.append(nm)
+    ttype = str(info.get("type") or "").strip().lower()
+    has_anim = 16 in gids or any(("动画" in nm or "動畫" in nm or nm.lower() == "animation") for nm in gnames)
+    has_doc = 99 in gids or any(("纪录" in nm or "紀錄" in nm or nm.lower() == "documentary") for nm in gnames)
+    if kind == "movie":
+        if has_anim:
+            return "动漫电影"
+        if has_doc:
+            return "纪录片"
+        return "电影"
+    if has_anim:
+        return "动漫"
+    if 10764 in gids or 10767 in gids or ttype in ("reality", "talk show", "talk"):
+        return "综艺"
+    if has_doc or ttype == "documentary":
+        return "纪录片"
+    if 10763 in gids or ttype == "news":
+        return "新闻"
+    return "电视剧"
 
 
 def _norm_title(s):
@@ -2788,8 +2878,8 @@ def tmdb_detail(cfg, tmdb_id, kind="tv"):
         ck = f"id:{k}:{tid}|{lang}"
         hit = cache.get(ck)
         stale_hit = hit
-        # 旧缓存没有 status 字段（或已过 TTL）时重新拉详情，获取最新完结状态与集数
-        if hit and hit.get("status"):
+        # 旧缓存没有 status / genres 字段（或已过 TTL）时重新拉详情，获取最新完结状态、集数与分类题材
+        if hit and hit.get("status") and isinstance(hit.get("genres"), list):
             try:
                 if now - float(hit.get("_ts") or 0) < TMDB_DETAIL_TTL:
                     return hit
@@ -2866,6 +2956,85 @@ def tmdb_for_sub(cfg, sub):
                 "first_air_date": "", "year": "", "url": tmdb_url(manual, kind),
                 "kind": kind}
     return tmdb_lookup(cfg, sub.get("title") or "", kind=(kind if sub.get("is_movie") else None))
+
+
+def _tmdb_full_info(cfg, info):
+    """搜索结果没有 genres / status，按 id 补一次详情（走缓存），失败就退回原结果。"""
+    if not isinstance(info, dict) or not info:
+        return info
+    if isinstance(info.get("genres"), list):
+        return info
+    tid = str(info.get("id") or "").strip()
+    if not tid:
+        return info
+    try:
+        full = tmdb_detail(cfg, tid, "movie" if info.get("kind") == "movie" else "tv")
+    except Exception:
+        full = None
+    if isinstance(full, dict) and isinstance(full.get("genres"), list):
+        # 保留搜索结果已有的 kind（详情接口自动换类型时 kind 可能变化）
+        merged = dict(full)
+        if info.get("kind"):
+            merged["kind"] = info.get("kind")
+        return merged
+    return info
+
+
+_SUB_CAT_CACHE = {"ts": 0.0, "map": {}}
+_TITLE_CAT_CACHE = {}
+_CAT_CACHE_TTL = 300
+
+
+def _sub_cat_map(cfg):
+    """订阅标题(归一化) -> 分类（动漫 / 电影 / 电视剧…），短时缓存避免每次列表都查 TMDB。"""
+    now = time.time()
+    if _SUB_CAT_CACHE["map"] and now - float(_SUB_CAT_CACHE["ts"] or 0) < _CAT_CACHE_TTL:
+        return _SUB_CAT_CACHE["map"]
+    out = {}
+    for s in cfg.get("subscriptions") or []:
+        title = str(s.get("title") or "").strip()
+        if not title:
+            continue
+        cat = ""
+        try:
+            info = tmdb_for_sub(cfg, s) or {}
+            cat = tmdb_category(info, movie=bool(s.get("is_movie")))
+        except Exception:
+            cat = ""
+        if not cat:
+            continue
+        for key in (title, _strip_suffix(title)):
+            nk = _norm_title(key)
+            if nk and nk not in out:
+                out[nk] = cat
+    if out:
+        _SUB_CAT_CACHE.update({"ts": now, "map": out})
+    return out
+
+
+def _title_cat(cfg, title, movie=None):
+    """按标题查一次 TMDB 分类（带内存缓存）；查不到缓存空串，避免反复请求。"""
+    t = str(title or "").strip()
+    if not t:
+        return ""
+    nk = _norm_title(t)
+    now = time.time()
+    hit = _TITLE_CAT_CACHE.get(nk)
+    if hit and now - float(hit.get("ts") or 0) < 6 * 3600:
+        return str(hit.get("cat") or "")
+    cat = ""
+    tcfg = cfg.get("tmdb") or {}
+    if tcfg.get("enabled", True) and (tcfg.get("api_key") or "").strip():
+        try:
+            info = tmdb_lookup(cfg, t, kind=("movie" if movie else None))
+            if not info:
+                info = tmdb_lookup(cfg, _strip_suffix(t), kind=("movie" if movie else None))
+            info = _tmdb_full_info(cfg, info or {})
+            cat = tmdb_category(info, movie=movie)
+        except Exception:
+            cat = ""
+    _TITLE_CAT_CACHE[nk] = {"ts": now, "cat": cat}
+    return cat
 
 
 _TMDB_ENDED_STATUSES = {"ended", "canceled", "cancelled"}
@@ -6262,6 +6431,15 @@ def api_manual_add():
             sub_like = {"title": title, "is_movie": False}
             sub_label = "手动合集"
 
+        # 分类标签（动漫 / 动漫电影 / 电影 / 电视剧 / 综艺…）：按 TMDB 详情算好存进 task_meta，
+        # 下载页分组标题直接用，不用每次请求再查。
+        task_cat = ""
+        try:
+            full_info = _tmdb_full_info(cfg, tmdb_info or {})
+            task_cat = tmdb_category(full_info, movie=(kind == "movie"))
+        except Exception:
+            task_cat = ""
+
         # 季号：多季合集可用同一标签分组，季号从用户填的名称 / 种子名里识别后入库
         season = detect_season(title, tname) if kind == "collection" else None
         # 干净片名：剥掉名称里的季号（「镇魂街 第二季」→「镇魂街」），
@@ -6343,7 +6521,7 @@ def api_manual_add():
         meta_hash = h0 or ((existing or {}).get("hash") or "")
         if meta_hash:
             try:
-                save_task_meta(meta_hash, group_tag, title, kind, season)
+                save_task_meta(meta_hash, group_tag, title, kind, season, task_cat)
             except Exception:
                 pass
             try:
@@ -6972,6 +7150,12 @@ def api_torrents():
         _nm = str(_s.get("name") or "").strip()
         if _b and _nm and _b not in brand_src:
             brand_src[_b] = _nm
+    # 分类标签（动漫 / 动漫电影 / 电影 / 电视剧 / 综艺…）：优先手动任务入库时存下的，
+    # 其次匹配订阅标题对应的 TMDB 分类，老的手动任务匹配不到时按标题补查一次。
+    try:
+        sub_cat = _sub_cat_map(cfg)
+    except Exception:
+        sub_cat = {}
     items = []
     for t in raw:
         if not isinstance(t, dict):
@@ -7018,6 +7202,22 @@ def api_torrents():
             if season is None and e2 is not None:
                 season = 1
             episode = e2
+        cat = str(m.get("cat") or "").strip()
+        if not cat:
+            cat_title = manual_title or (tag_list[0] if tag_list else "") or str(m.get("tag") or "").strip()
+            nk = _norm_title(cat_title)
+            if nk:
+                cat = sub_cat.get(nk) or sub_cat.get(_norm_title(_strip_suffix(cat_title))) or ""
+            if not cat and cat_title:
+                try:
+                    cat = _title_cat(cfg, cat_title, movie=(manual_kind == "movie"))
+                except Exception:
+                    cat = ""
+                if cat and m:
+                    try:
+                        save_task_cat(hl, cat)
+                    except Exception:
+                        pass
         items.append({
             "hash": h,
             "name": t.get("name") or "",
@@ -7028,6 +7228,7 @@ def api_torrents():
             "tagList": tag_list,
             "group_tag": str(m.get("tag") or ""),
             "source": source,
+            "cat": cat,
             "manual_title": manual_title,
             "manual_kind": manual_kind,
             "season": season,

@@ -1022,6 +1022,9 @@
   .dl-source-chip{flex:none; display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:999px;
     font-size:11px; font-weight:600; line-height:1; white-space:nowrap; color:var(--dim);
     background:var(--fill-light); border:1px solid var(--app-border)}
+  .dl-cat-chip{flex:none; display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:6px;
+    font-size:11px; font-weight:650; line-height:1; white-space:nowrap; color:var(--accent);
+    background:var(--accent-soft); border:1px solid rgba(64,158,255,.32)}
   .dl-group-meta{flex:none; margin-left:auto; display:inline-flex; align-items:center; gap:8px;
     font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap}
   .dl-group-count{display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:999px;
@@ -5087,8 +5090,19 @@ function dlRenderGroups(list, items, tab){
   let groups = [];
   map.forEach((arr, key)=>{
     const allColl = arr.every(x=>x.is_collection);
+    // 组内任务的分类标签（动漫 / 动漫电影 / 电影 / 电视剧 / 综艺…）：取出现次数最多的那个
+    const catCount = {};
+    arr.forEach(x=>{
+      const c = String((x && x.cat) || '').trim();
+      if(c) catCount[c] = (catCount[c] || 0) + 1;
+    });
+    let cat = '', catBest = 0;
+    Object.keys(catCount).forEach(c=>{
+      if(catCount[c] > catBest){ cat = c; catBest = catCount[c]; }
+    });
     groups.push({
       key,
+      cat,
       items: dlGroupItems(arr),
       size: arr.reduce((s,x)=>s + (Number(x.size) || 0), 0),
       // 只有整组都是合集时才在组头标「合集」，混合组由卡片自己标
@@ -5105,9 +5119,9 @@ function dlRenderGroups(list, items, tab){
   const sig = JSON.stringify([
     tab, DL_SORT, DL_ORDER,
     Array.from(DL_CLOSED_EPS).sort(),
-    groups.map(g=>[g.key, DL_OPEN_GROUPS.has(tab + '|' + g.key) ? 1 : 0,
+    groups.map(g=>[g.key, g.cat, DL_OPEN_GROUPS.has(tab + '|' + g.key) ? 1 : 0,
       g.items.map(it=>[dlKey(it), it.state, dlPct(it.progress), it.size, it.completed,
-        it.is_collection, it.manual_kind, it.manual_title, it.season, it.episode, it.name, it.tagList, it.group_tag, it.source])])
+        it.is_collection, it.manual_kind, it.manual_title, it.season, it.episode, it.name, it.tagList, it.group_tag, it.source, it.cat])])
   ]);
   if(sig === DL_LIST_SIG) return;
   DL_LIST_SIG = sig;
@@ -5142,6 +5156,7 @@ function dlRenderGroups(list, items, tab){
       <button type="button" class="dl-group-head" onclick="toggleDlGroup(${gi})" aria-expanded="${open ? 'true' : 'false'}">
         <span class="dl-group-caret">${DL_ICO_GROUP}</span>
         <span class="dl-group-name" title="${esc(g.key)}">${esc(g.key)}</span>
+        ${g.cat ? `<span class="dl-cat-chip" title="类型：${esc(g.cat)}">${esc(g.cat)}</span>` : ''}
         <span class="dl-group-meta">${meta}</span>
         ${tab === 'downloading' ? `<span class="dl-group-progress" aria-hidden="true"><i style="width:${g.pct}%"></i></span>` : ''}
       </button>
