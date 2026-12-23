@@ -3512,6 +3512,12 @@ def parse_items(xml_bytes):
 
 def match_sub(item, sub):
     title = item["title"]
+    # 订阅可限定只从某个 RSS 源匹配（多源时避免同一部在两个源各下一次）
+    want_src = str(sub.get("rss_source") or "").strip()
+    if want_src:
+        got_src = str(item.get("_source") or "").strip()
+        if got_src != want_src:
+            return False
     include = sub.get("match") or []
     exclude = sub.get("exclude") or []
 
@@ -4963,7 +4969,7 @@ def _preserve_progress(old_subs, incoming):
                 s.pop("season_offset", None)
                 s.pop("offset", None)
             for k in ("tmdb_id", "custom_path", "custom_rename_template", "is_movie",
-                      "tags", "completed_at", "is_pack", "pack_total",
+                      "tags", "completed_at", "is_pack", "pack_total", "rss_source",
                       "auto_ended", "final_episode", "ended_ignored"):
                 if k not in s and k in prev:
                     s[k] = prev[k]
@@ -5307,7 +5313,8 @@ def api_detect_offset():
 
 def _sub_sig(s):
     keys = ("enable", "is_movie", "season", "start_episode", "season_offset",
-            "tmdb_id", "match", "exclude", "custom_path", "tags", "only_new", "is_pack")
+            "tmdb_id", "match", "exclude", "custom_path", "tags", "only_new", "is_pack",
+            "rss_source")
     return json.dumps({k: (s or {}).get(k) for k in keys},
                       ensure_ascii=False, sort_keys=True, default=str)
 
@@ -6753,6 +6760,10 @@ def api_preview():
             continue
         any_ok = True
         total_all += len(items)
+        # 标出每条条目来自哪个 RSS 源：订阅限定了 rss_source 时只匹配自己选的源
+        for _it in items:
+            if isinstance(_it, dict):
+                _it["_source"] = nm
         out, suggestions = _preview_source_payload(cfg, items)
         sources_out.append({
             "index": idx, "name": nm, "ok": True, "msg": "",

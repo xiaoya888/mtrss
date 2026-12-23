@@ -3221,7 +3221,7 @@ function renderSubs(){
     return [s.title, s.enable !== false, !!s.completed_at, !!s.is_movie,
             !!s.is_pack, s.pack_total || 0, s.season,
             s.current_episode || 0, info.poster || '', info.vote || 0,
-            !!s.auto_ended, s.final_episode || 0];
+            !!s.auto_ended, s.final_episode || 0, s.rss_source || ''];
   })]);
   if(box.dataset.subSig === sig && box.children.length) return;
   box.dataset.subSig = sig;
@@ -3249,6 +3249,7 @@ function renderSubs(){
     }else{
       meta = [season, cur ? ('E' + cur) : '未开始'].filter(Boolean).join(' · ');
     }
+    if(s.rss_source) meta += ' · 仅 ' + s.rss_source;
     const stateTxt = isDone ? '已完结' : (s.enable===false ? '已停用' : '追更中');
     const initial = String(s.title || '?').slice(0,1) || '?';
     return `<div class="sub-card${s.enable===false?' off':''}" data-i="${i}">
@@ -4378,6 +4379,14 @@ function openSubFromPreview(idx){
   }
   openSubModal(-1);
   prefillSubModalFromItem(it);
+  // 从某个 RSS 源的预览点进来：默认把这个订阅限定在当前的 RSS 源
+  const curSrc = String((PV_SOURCES[PV_SOURCE] && PV_SOURCES[PV_SOURCE].name) || '').trim();
+  const srcSel = document.getElementById('m_src');
+  if(srcSel && curSrc && rssSourceNames().indexOf(curSrc) >= 0){
+    srcSel.value = curSrc;
+    const sf = document.getElementById('m_src_field');
+    if(sf) sf.style.display = '';
+  }
 }
 function openSubFromGroup(gi){
   const g = (PV_SUGGESTIONS || [])[gi];
@@ -4397,11 +4406,7 @@ function prefillSubModalFromItem(it){
   setv('m_tmdb', '');
   setv('m_path', '');
   setv('m_tags', '');
-  setv('m_soffset', '');
   setv('m_start', '');
-  SOFF_SUGGEST = null;
-  SOFF_ORIG_SEASON = String(it.season || '');
-  renderOffsetHint('');
   swSet('m_movie', !!it.is_movie);
   const mask = document.getElementById('subModalMask');
   if(mask) mask.classList.toggle('pack-mode', !!it.is_pack);
@@ -4428,15 +4433,6 @@ function prefillSubModalFromItem(it){
   const hh = document.getElementById('m_tmdb_hint');
   if(hh) hh.innerHTML = '';
   if(guess) autoFillTmdbFromPreview(guess, !!it.is_movie);
-  if((parseInt(it.season, 10) || 0) >= 2 && !it.is_movie && !it.is_pack){
-    // 等 TMDB 自动匹配把 ID 填上后再识别偏移
-    setTimeout(()=>{
-      const mm = document.getElementById('subModalMask');
-      const se = document.getElementById('m_season');
-      if(mm && mm.classList.contains('show') && MODAL_IDX === -1 && se &&
-         String(se.value) === String(it.season || '')) detectSeasonOffset(true);
-    }, 1200);
-  }
 }
 async function autoFillTmdbFromPreview(title, preferMovie){
   const seq = ++_pvTmdbSeq;
@@ -5534,92 +5530,7 @@ function swSet(id, on){
   if(el) el.classList.toggle('on', !!on);
 }
 
-// ---------------- 集数偏移自动识别（第 N 季 ↔ 发布组绝对集号 S01Eyyy）
-let SOFF_SUGGEST = null;
-let SOFF_ORIG_SEASON = '';
-
-function soffDefaultHint(){
-  return '发布组把「第4季第24集」也标成「S01E189」时用：填前几季总集数（如 165），两种写法会自动算成同一集。点「自动识别」可从近期 RSS 和 TMDB 推算。';
-}
-function renderOffsetHint(html){
-  const h = document.getElementById('m_soffset_hint');
-  if(h) h.innerHTML = html || soffDefaultHint();
-}
-function soffEvidence(c, r){
-  const bits = [];
-  const p = (c.pairs || [])[0];
-  const pad = (n)=> String(n).padStart(2, '0');
-  if(p){
-    bits.push('RSS 里 S' + pad(p.sub_season) + 'E' + pad(p.sub_ep) + ' 与 S' + pad(p.other_season) + 'E' + pad(p.other_ep) +
-      ' 同集' + (c.votes > 1 ? '（' + c.votes + ' 组一致）' : ''));
-  }
-  if(c.tmdb_match){
-    const prev = Math.max(0, (parseInt(r && r.season, 10) || 0) - 1);
-    bits.push('TMDB 前 ' + prev + ' 季合计 ' + c.offset + ' 集');
-  }
-  return bits.join('，');
-}
-function soffApply(v){
-  const el = document.getElementById('m_soffset');
-  if(el) el.value = v;
-  SOFF_SUGGEST = null;
-  renderOffsetHint('已填入偏移 <b>' + esc(v) + '</b>：绝对集号减去 ' + esc(v) + ' 就是本季集号，保存后生效。');
-  toast('已填入集数偏移 ' + v + '，点保存生效', 'ok');
-}
-async function detectSeasonOffset(silent){
-  const val = (id)=> String((document.getElementById(id) || {}).value || '').trim();
-  const title = val('m_title');
-  const season = parseInt(val('m_season'), 10);
-  if(swOn('m_movie')){
-    if(!silent) toast('电影 / 剧场版不需要季号和集数偏移', 'err');
-    return;
-  }
-  if(!title){ if(!silent) toast('先填订阅名称', 'err'); return; }
-  if(!season || season < 2){
-    if(!silent) toast('第 1 季或未填季号不需要集数偏移', 'err');
-    return;
-  }
-  SOFF_SUGGEST = null;
-  const btn = document.getElementById('m_soffset_btn');
-  if(btn) btn.disabled = true;
-  renderOffsetHint('正在识别集数偏移…对照近期 RSS 标题并核对 TMDB 各季集数');
-  try{
-    const payload = {
-      title,
-      season,
-      tmdb_id: val('m_tmdb'),
-      match: val('m_match').split('|').map(x=>x.trim()).filter(Boolean),
-      exclude: val('m_exclude').split('|').map(x=>x.trim()).filter(Boolean),
-      is_movie: swOn('m_movie'),
-    };
-    const r = await api('/api/subscriptions/detect_offset', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify(payload)
-    });
-    if(!r || r.ok === false){ renderOffsetHint('识别失败：' + esc((r && r.error) || '未知错误')); return; }
-    const best = r.best;
-    if(!best){
-      renderOffsetHint('暂时没识别出偏移：近期 RSS 里没有同时出现两种集号' +
-        (r.tmdb ? '' : '，TMDB 也没拿到各季集数') + '。可稍后再试，或手动填前几季总集数。');
-      return;
-    }
-    const cur = val('m_soffset');
-    const conf = ({high:'高', medium:'中', low:'低'})[best.confidence] || '中';
-    let msg = '检测到偏移 <b>' + esc(best.offset) + '</b>（可信度' + conf + '）：' + esc(soffEvidence(best, r)) + ' ';
-    if(String(cur) === String(best.offset)){
-      msg += '<span class="muted">· 当前已填</span>';
-    } else {
-      SOFF_SUGGEST = best;
-      msg += '<a href="#" onclick="soffApply(' + Number(best.offset) + ');return false">应用 ' + esc(best.offset) + '</a>';
-    }
-    renderOffsetHint(msg);
-  }catch(e){
-    renderOffsetHint('识别失败：' + esc((e && e.message) || e));
-  }finally{
-    if(btn) btn.disabled = false;
-  }
-}
-
+// ---------------- 集数偏移功能已移除（后端仍兼容旧订阅里已保存的 season_offset 字段）
 function openSubByTitle(title){
   const subs = (CONFIG && CONFIG.subscriptions) || [];
   const idx = subs.findIndex(s => (s.title || '') === title);
@@ -5636,6 +5547,41 @@ function tmdbStatusText(st){
   if(k === 'planned') return '计划中';
   if(k === 'pilot') return '试播';
   return String(st);
+}
+
+// 当前配置里的 RSS 源名称列表（供订阅弹窗选择「从哪个 RSS 源匹配」）
+function rssSourceNames(){
+  const c = (typeof CONFIG !== 'undefined' && CONFIG) || {};
+  let arr = Array.isArray(c.rss_sources) ? c.rss_sources.slice() : [];
+  if(!arr.length && c.rss_url) arr = [{name: 'RSS 1', url: c.rss_url}];
+  const out = [];
+  arr.forEach((s, i)=>{
+    const n = String((s && s.name) || ('RSS ' + (i + 1))).trim();
+    if(n && out.indexOf(n) < 0) out.push(n);
+  });
+  return out;
+}
+// 订阅弹窗的「RSS 源」下拉：多个源时显示可选；只有一个源时隐藏但保留原值
+function renderSubSourceField(cur){
+  const field = document.getElementById('m_src_field');
+  const sel = document.getElementById('m_src');
+  if(!field || !sel) return;
+  const names = rssSourceNames();
+  const want = String(cur || '').trim();
+  if(names.length > 1){
+    let html = '<option value="">全部源（不限）</option>';
+    names.forEach(n=>{
+      html += `<option value="${esc(n)}"${n === want ? ' selected' : ''}>${esc(n)}</option>`;
+    });
+    if(want && names.indexOf(want) < 0){
+      html += `<option value="${esc(want)}" selected>${esc(want)}（当前不存在）</option>`;
+    }
+    sel.innerHTML = html;
+    field.style.display = '';
+  } else {
+    sel.innerHTML = `<option value="${esc(want)}">${esc(want || names[0] || '全部源')}</option>`;
+    field.style.display = 'none';
+  }
 }
 
 function openSubModal(idx){
@@ -5675,14 +5621,7 @@ function openSubModal(idx){
   setv('m_start', d.start_episode || '');
   setv('m_path', d.custom_path || '');
   setv('m_tags', d.tags || '');
-  setv('m_soffset', (d.season_offset != null ? d.season_offset : ''));
-  SOFF_SUGGEST = null;
-  SOFF_ORIG_SEASON = String(d.season || '');
-  if(d.season_offset && (parseInt(d.season, 10) || 0) >= 2){
-    renderOffsetHint('当前偏移 <b>' + esc(d.season_offset) + '</b>：绝对集号减去 ' + esc(d.season_offset) + ' 就是本季集号；可点「自动识别」重新核对。');
-  } else {
-    renderOffsetHint('');
-  }
+  renderSubSourceField(d.rss_source || '');
 
   swSet('m_enable', isNew ? true : (d.enable !== false));
   swSet('m_movie', !!d.is_movie);
@@ -5722,12 +5661,6 @@ function openSubModal(idx){
   if(isNew){
     const ti = document.getElementById('m_title');
     if(ti) setTimeout(()=>{ try{ ti.focus(); }catch(e){} }, 80);
-  } else if((parseInt(d.season, 10) || 0) >= 2 && !d.season_offset && !d.is_movie){
-    // 多季订阅但没填偏移：打开编辑窗时自动在后台识别一次，结果只提示不直接写入
-    setTimeout(()=>{
-      const mm = document.getElementById('subModalMask');
-      if(mm && mm.classList.contains('show') && MODAL_IDX === idx) detectSeasonOffset(true);
-    }, 320);
   }
 }
 
@@ -5783,8 +5716,6 @@ function refreshSubPathUi(){
   if(eprow) eprow.style.display = mv ? 'none' : '';
   const startField = document.getElementById('m_start_field');
   if(startField) startField.style.display = (mv || pack) ? 'none' : '';
-  const soffField = document.getElementById('m_soffset_field');
-  if(soffField) soffField.style.display = (mv || pack) ? 'none' : '';
   const packTip = document.getElementById('m_pack_tip');
   if(packTip) packTip.style.display = (pack && !mv) ? '' : 'none';
   const mp = document.getElementById('m_path');
@@ -5812,17 +5743,12 @@ async function refreshSubPathPreview(){
   const defTpl = subDefaultPathTpl(mv);
   const tpl = custom || defTpl;
   const seq = ++_subPathSeq;
-  const title = String((document.getElementById('m_title') || {}).value || '').trim();
-  const tmdbid = String((document.getElementById('m_tmdb') || {}).value || '').trim();
-  const seasonRaw = parseInt((document.getElementById('m_season') || {}).value, 10);
+  // 路径预览统一用示例数据（番剧名 / 示例 TMDB ID / 第 1 季），不把具体番剧名和真实 ID 带到模板示例里
   hint.innerHTML = (custom ? '自定义路径模板 ' : (mv ? '电影 / 剧场版：套用剧场版路径模板 ' : '剧集：套用番剧路径模板 ')) +
     '<code>' + esc(tpl) + '</code>' + (mv ? '，文件名按剧场版模板命名' : '');
   if(!tpl) return;
   try{
     const payload = {template: tpl, kind: mv ? 'movie' : 'path'};
-    if(title) payload.title = title;
-    if(tmdbid) payload.tmdbid = tmdbid;
-    if(!mv) payload.season = seasonRaw > 0 ? seasonRaw : 1;
     const r = await api('/api/tpl/preview', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(payload)
@@ -5890,21 +5816,18 @@ async function saveSubModal(){
     tags: val('m_tags'),
     match: val('m_match').split('|').map(x=>x.trim()).filter(Boolean),
     exclude: val('m_exclude').split('|').map(x=>x.trim()).filter(Boolean),
+    rss_source: val('m_src'),
   };
-  const soff = num('m_soffset');
-  payload.season_offset = (soff && soff > 0) ? soff : null;
   if(payload.is_movie){
     // 集字段只在剧集模式有意义，电影 / 剧场版一律清空
     payload.season = null;
     payload.start_episode = null;
-    payload.season_offset = null;
   }
   const packMask = document.getElementById('subModalMask');
   const packMode = !!(packMask && packMask.classList.contains('pack-mode'));
   if(packMode){
-    // 整季合集种子不按单集匹配：起始集、集数偏移不生效
+    // 整季合集种子不按单集匹配：起始集不生效
     payload.start_episode = null;
-    payload.season_offset = null;
     payload.is_pack = true;
     payload.pack_total = parseInt((packMask && packMask.dataset.packTotal) || '0', 10) || null;
   } else {
@@ -5914,16 +5837,6 @@ async function saveSubModal(){
   if(!payload.match.length) payload.match = [title];
   // 手动重新启用订阅时清掉「电影已完成」标记，恢复追更状态
   if(payload.enable) payload.completed_at = null;
-
-  // 检测到了偏移但用户还没点「应用」：保存前再确认一次，避免漏填
-  if(payload.season >= 2 && !payload.season_offset && SOFF_SUGGEST && !payload.is_movie && !packMode){
-    const ok = await uiConfirm({
-      title: '应用集数偏移',
-      msg: `检测到集数偏移 ${SOFF_SUGGEST.offset}（${soffEvidence(SOFF_SUGGEST, {season: payload.season})}），是否一并保存？选取消则不填偏移。`,
-      okText: `应用 ${SOFF_SUGGEST.offset}`
-    });
-    if(ok) payload.season_offset = SOFF_SUGGEST.offset;
-  }
 
   CONFIG.subscriptions = CONFIG.subscriptions || [];
   const idx = MODAL_IDX;
@@ -5987,35 +5900,16 @@ function bindLateHandlers(){
     mPath.addEventListener('input', scheduleSubPathPreview);
   }
 
-  // 订阅弹窗：改季号时清掉旧偏移并重新识别；改标题时丢弃过期的检测建议
+  // 订阅弹窗：改季号时刷新路径预览
   const mSeason = document.getElementById('m_season');
   if(mSeason && !mSeason.dataset.bound){
     mSeason.dataset.bound = '1';
-    mSeason.addEventListener('input', ()=>{
-      scheduleSubPathPreview();
-      const v = String(mSeason.value || '').trim();
-      if(SOFF_ORIG_SEASON !== '' && v !== SOFF_ORIG_SEASON){
-        const el = document.getElementById('m_soffset');
-        if(el && el.value !== '') el.value = '';
-        SOFF_SUGGEST = null;
-        renderOffsetHint('季号已修改，旧偏移已清空；点「自动识别」或离开输入框即可按新季号重新推算。');
-      }
-    });
-    mSeason.addEventListener('change', ()=>{
-      const v = parseInt(mSeason.value, 10);
-      const t = String((document.getElementById('m_title') || {}).value || '').trim();
-      const el = document.getElementById('m_soffset');
-      const hasOff = el && String(el.value || '').trim() !== '';
-      if(v >= 2 && t && !hasOff && !swOn('m_movie')){
-        SOFF_ORIG_SEASON = String(v);
-        detectSeasonOffset(true);
-      }
-    });
+    mSeason.addEventListener('input', scheduleSubPathPreview);
   }
   const mTitleInp = document.getElementById('m_title');
   if(mTitleInp && !mTitleInp.dataset.bound){
     mTitleInp.dataset.bound = '1';
-    mTitleInp.addEventListener('input', ()=>{ SOFF_SUGGEST = null; scheduleSubPathPreview(); });
+    mTitleInp.addEventListener('input', scheduleSubPathPreview);
   }
 
   // 订阅卡片：点一下弹编辑窗
@@ -6173,13 +6067,10 @@ window.addEventListener('hashchange', ()=>{
         </div>
       </div>
 
-      <div class="field" id="m_soffset_field">
-        <label>集数偏移 · 绝对集号换算（可留空）</label>
-        <div class="tmdb-inline">
-          <input type="number" min="1" id="m_soffset" placeholder="如 165，留空不换算" style="flex:1;min-width:110px">
-          <button type="button" id="m_soffset_btn" onclick="detectSeasonOffset()">自动识别</button>
-        </div>
-        <p class="tmdb-hint" id="m_soffset_hint"></p>
+      <div class="field" id="m_src_field" style="display:none">
+        <label>RSS 源</label>
+        <select id="m_src"></select>
+        <p class="tmdb-hint" id="m_src_hint">只从这个 RSS 源匹配并下载；选「全部源」则任意源命中都下载。</p>
       </div>
 
       <div class="sw-row">
