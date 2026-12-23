@@ -422,6 +422,15 @@ def db_conn():
             ts INTEGER
         )"""
     )
+    # 下载任务来源：记录这个任务是从哪条 RSS 源推下来的（如 馒头 / 52PT），
+    # 下载页按 hash 查出来展示；单独一张表，不干扰 task_meta 的展示元数据。
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS task_source (
+            hash TEXT PRIMARY KEY,
+            source TEXT,
+            ts INTEGER
+        )"""
+    )
     conn.commit()
     return conn
 
@@ -641,6 +650,7 @@ def task_meta_map():
                     "title": (r["title"] or "").strip(),
                     "kind": (r["kind"] or "").strip(),
                     "season": r["season"] if isinstance(r["season"], int) else None,
+                    "from_meta": True,
                 }
             for r in conn.execute(
                 "SELECT hash, title, item_title, season FROM batch_rename "
@@ -681,6 +691,44 @@ def task_meta_map():
                 if kind == "collection" and season is None:
                     season = detect_season(title, r["title"] or "")
                 out[h] = {"tag": "", "title": title, "kind": kind, "season": season}
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def save_task_source(hash_, source):
+    """记录下载任务来自哪条 RSS 源（hash 小写主键）。手动添加传「手动添加」。"""
+    h = str(hash_ or "").strip().lower()
+    src = str(source or "").strip()
+    if len(h) != 40 or not src:
+        return False
+    conn = db_conn()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO task_source (hash, source, ts) VALUES (?,?,?)",
+            (h, src, int(time.time())),
+        )
+        conn.commit()
+        return True
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def task_source_map():
+    """返回 {hash(小写): 来源名}。"""
+    out = {}
+    try:
+        conn = db_conn()
+        try:
+            for r in conn.execute("SELECT hash, source FROM task_source"):
+                h = str(r["hash"] or "").strip().lower()
+                src = str(r["source"] or "").strip()
+                if len(h) == 40 and src:
+                    out[h] = src
         finally:
             conn.close()
     except Exception:
@@ -1616,6 +1664,7 @@ def purge_torrent_records(hash_, task=None):
         for r in batch:
             conn.execute("DELETE FROM batch_rename WHERE id=?", (r["id"],))
         conn.execute("DELETE FROM task_meta WHERE lower(hash)=?", (h,))
+        conn.execute("DELETE FROM task_source WHERE lower(hash)=?", (h,))
         conn.commit()
     except Exception as e:
         log(f"清理下载记录失败: {e}", "WARN", "下载记录")
@@ -3015,6 +3064,11 @@ def fetch_all_rss_items(cfg, sources=None):
                 if gid in seen:
                     continue
                 seen.add(gid)
+            # 记下来源 RSS 源名，推送成功后写进 task_source，下载页就能看出是哪个源下的
+            try:
+                it["_source"] = str(src.get("name") or "").strip()
+            except Exception:
+                pass
             items.append(it)
     return items, results
 
@@ -4350,6 +4404,14 @@ def run_once(force=False):
         if success:
             pushed += 1
             dup_note = bool(getattr(qb, "add_duplicate", False))
+            # 记下来源 RSS 源，下载中 / 已完成里展示「来自哪个 RSS」
+            _src_hash = added_hashes[0] if added_hashes else ""
+            _src_name = str(item.get("_source") or "").strip()
+            if _src_hash and _src_name:
+                try:
+                    save_task_source(_src_hash, _src_name)
+                except Exception:
+                    pass
             mark_downloaded(item["guid"], item["title"], sub_title, item["size"], "ok",
                             series=key, season=tpl_season, episode=episode)
             # 本轮内后续种子也要能立刻看到这条记录（同轮多条目时防止重复）
@@ -6284,6 +6346,10 @@ def api_manual_add():
                 save_task_meta(meta_hash, group_tag, title, kind, season)
             except Exception:
                 pass
+            try:
+                save_task_source(meta_hash, "手动添加")
+            except Exception:
+                pass
         # 添加成功立即把 qB 任务名改成可读的范围名（下载中就能在 qB 里看到）；
         # 只改任务显示名，不动 info hash / 磁盘路径。失败不要紧，下完后自动重命名会再处理。
         if not existed and meta_hash:
@@ -6764,6 +6830,87 @@ def api_status():
     return jsonify(st)
 
 
+_SRC_BACKFILL_DONE = False
+
+
+def _url_brand(url):
+    """取域名里的品牌词：rss.m-team.cc → m-team，52pt.site → 52pt。"""
+    try:
+        host = (urlsplit(str(url or "").strip()).hostname or "").lower()
+    except Exception:
+        return ""
+    parts = [p for p in host.split(".") if p]
+    if len(parts) >= 2:
+        return parts[-2]
+    return host
+
+
+def backfill_task_sources(cfg, hashes=None):
+    """给老任务补记来源 RSS 源（按重命名队列的原始种子名 → downloaded.guid 域名推断）。
+
+    只在本进程第一次取下载页时跑一次；对不上来源的任务保持为空，不瞎猜。
+    """
+    global _SRC_BACKFILL_DONE
+    if _SRC_BACKFILL_DONE:
+        return 0
+    _SRC_BACKFILL_DONE = True
+    brand_map = {}
+    for s in build_rss_sources(cfg):
+        b = _url_brand(s.get("url"))
+        nm = str(s.get("name") or "").strip()
+        if b and nm and b not in brand_map:
+            brand_map[b] = nm
+    if not brand_map:
+        return 0
+    want = [str(h or "").strip().lower() for h in (hashes or [])]
+    want = [h for h in want if len(h) == 40]
+    if not want:
+        return 0
+    added = 0
+    conn = db_conn()
+    try:
+        known = {str(r["hash"] or "").strip().lower()
+                 for r in conn.execute("SELECT hash FROM task_source")}
+        for h in want:
+            if h in known:
+                continue
+            it = ""
+            for tab in ("pending_rename", "batch_rename"):
+                try:
+                    r = conn.execute(
+                        f"SELECT item_title FROM {tab} WHERE lower(COALESCE(hash,''))=? "
+                        "AND item_title IS NOT NULL AND item_title!='' LIMIT 1", (h,)
+                    ).fetchone()
+                except Exception:
+                    r = None
+                if r and str(r["item_title"] or "").strip():
+                    it = str(r["item_title"]).strip()
+                    break
+            if not it:
+                continue
+            name = ""
+            for d in conn.execute("SELECT guid FROM downloaded WHERE title=?", (it,)):
+                g = str(d["guid"] or "")
+                if not g or g.startswith("manual:"):
+                    continue
+                nm = brand_map.get(_url_brand(g))
+                if nm:
+                    name = nm
+                    break
+            if not name:
+                continue
+            conn.execute(
+                "INSERT OR REPLACE INTO task_source (hash, source, ts) VALUES (?,?,?)",
+                (h, name, int(time.time())),
+            )
+            added += 1
+        if added:
+            conn.commit()
+    finally:
+        conn.close()
+    return added
+
+
 def manual_collection_hashes():
     """手动添加的合集种子 hash 集合（小写），下载页据此给任务标「合集」。
     来源两处：
@@ -6813,6 +6960,18 @@ def api_torrents():
 
     col_hashes = manual_collection_hashes()
     meta_map = task_meta_map()
+    try:
+        backfill_task_sources(cfg, [str(t.get("hash") or "") for t in raw if isinstance(t, dict)])
+    except Exception:
+        pass
+    src_map = task_source_map()
+    # 老任务没记来源时按 tracker 域名兜底推断（tracker.m-team.cc → 馒头）
+    brand_src = {}
+    for _s in build_rss_sources(cfg):
+        _b = _url_brand(_s.get("url"))
+        _nm = str(_s.get("name") or "").strip()
+        if _b and _nm and _b not in brand_src:
+            brand_src[_b] = _nm
     items = []
     for t in raw:
         if not isinstance(t, dict):
@@ -6833,6 +6992,15 @@ def api_torrents():
         m = meta_map.get(hl) or {}
         manual_kind = str(m.get("kind") or "")
         manual_title = str(m.get("title") or "")
+        # 来源 RSS 源名：优先 task_source；手动任务标「手动添加」；
+        # 老任务没记录时按 tracker 域名兜底（认不出就留空）。
+        source = str(src_map.get(hl) or "").strip()
+        manual_like = bool(m.get("from_meta")) and manual_kind in ("collection", "movie")
+        if not source:
+            if manual_like:
+                source = "手动添加"
+            else:
+                source = brand_src.get(_url_brand(t.get("tracker") or ""), "")
         is_coll = hl in col_hashes or manual_kind == "collection"
         season = m.get("season")
         if not isinstance(season, int) or season <= 0:
@@ -6859,6 +7027,7 @@ def api_torrents():
             "size": int(t.get("size") or t.get("total_size") or 0),
             "tagList": tag_list,
             "group_tag": str(m.get("tag") or ""),
+            "source": source,
             "manual_title": manual_title,
             "manual_kind": manual_kind,
             "season": season,
