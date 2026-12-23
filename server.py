@@ -6883,7 +6883,152 @@ def api_manual_add():
     })
 
 
-def _preview_source_payload(cfg, items):
+def _preview_ep_num(v):
+    try:
+        fv = float(v)
+        return int(fv) if fv.is_integer() else fv
+    except Exception:
+        return v
+
+
+def _preview_title_keys(*names):
+    """标题的完整名键（去空白/标点、去季号等别名），用于电影/手动下载比对。
+    不做 normalize_series 的截断，避免「龙珠超：布罗利」把同系列另一部电影也当成已下载。
+    """
+    out = set()
+    for name in names:
+        s = str(name or "").strip()
+        if not s:
+            continue
+        for cand in (s, _strip_suffix(s), strip_season_title(s)):
+            k = _norm_title(cand)
+            if k:
+                out.add(k)
+    return out
+
+
+def load_preview_dedupe():
+    """预览「已下载」判定索引：guid、番剧+集数、整季合集、电影标题、手动添加记录。"""
+    idx = {
+        "guids": set(), "pairs": set(), "packs": set(),
+        "movies": set(), "manual_packs": {}, "manual_movies": set(),
+    }
+    conn = db_conn()
+    try:
+        meta = {}
+        try:
+            for r in conn.execute("SELECT hash,title,kind,season FROM task_meta"):
+                h = str(r["hash"] or "").strip().lower()
+                if h:
+                    meta[h] = dict(r)
+        except Exception:
+            pass
+        batch = {}
+        try:
+            for r in conn.execute("SELECT hash,title,season FROM batch_rename"):
+                h = str(r["hash"] or "").strip().lower()
+                if h and h not in batch:
+                    batch[h] = dict(r)
+        except Exception:
+            pass
+        rows = conn.execute(
+            "SELECT guid,title,sub_title,series,season,episode "
+            "FROM downloaded WHERE status='ok'"
+        ).fetchall()
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+
+    for r in rows:
+        guid = str(r["guid"] or "")
+        if guid:
+            idx["guids"].add(guid)
+        series = str(r["series"] or "").strip()
+        season = r["season"]
+        episode = r["episode"]
+        ep_num = _preview_ep_num(episode) if episode is not None else None
+        try:
+            sn = int(season) if season not in (None, "") else None
+        except Exception:
+            sn = None
+        if series:
+            if ep_num is not None:
+                idx["pairs"].add((series, ep_num))
+            elif sn is not None:
+                idx["packs"].add((series, sn))
+            else:
+                # 电影 / 单部影片：用完整片名比对（sub_title 通常是干净片名）
+                idx["movies"].update(_preview_title_keys(r["sub_title"], series))
+
+        if guid.startswith("manual:"):
+            h = guid[7:].strip().lower()
+            m = meta.get(h) or {}
+            b = batch.get(h) or {}
+            sub = str(r["sub_title"] or "")
+            title = str(m.get("title") or b.get("title") or "")
+            suffix = sub.split("：", 1)[1].strip() if "：" in sub else ""
+            if not title:
+                title = suffix
+            kind = str(m.get("kind") or "")
+            if not kind:
+                kind = "movie" if sub.startswith("手动电影") else "collection"
+            ksn = m.get("season") if m.get("season") not in (None, "") else b.get("season")
+            try:
+                ksn = int(ksn) if ksn not in (None, "") else None
+            except Exception:
+                ksn = None
+            if ksn is None:
+                ksn = detect_season(title, suffix)
+            keys = _preview_title_keys(title, suffix)
+            if kind == "movie":
+                idx["manual_movies"].update(keys)
+            else:
+                for k in keys:
+                    idx["manual_packs"].setdefault(k, set()).add(ksn)
+    return idx
+
+
+def _preview_is_done(it, guess, hit, parsed_series, skey, season, episode,
+                     is_pack, is_movie, pack, dedupe):
+    if not dedupe:
+        return bool(is_downloaded(it["guid"]))
+    if it["guid"] in dedupe["guids"]:
+        return True
+    ep_num = _preview_ep_num(episode) if episode is not None else None
+    try:
+        sn = int(season) if season not in (None, "") else None
+    except Exception:
+        sn = None
+    if skey:
+        if ep_num is not None and (skey, ep_num) in dedupe["pairs"]:
+            return True
+        if is_pack and sn is not None and (skey, sn) in dedupe["packs"]:
+            return True
+    full_keys = _preview_title_keys(
+        guess, parsed_series, (hit or {}).get("title") or "")
+    one_off = bool(is_movie or (episode is None and season is None and not is_pack))
+    if one_off:
+        if full_keys & dedupe["movies"]:
+            return True
+        if full_keys & dedupe["manual_movies"]:
+            return True
+    if is_pack:
+        pk_sn = sn if sn is not None else (pack or {}).get("season")
+        try:
+            pk_sn = int(pk_sn) if pk_sn not in (None, "") else None
+        except Exception:
+            pk_sn = None
+        for k in full_keys:
+            seasons = dedupe["manual_packs"].get(k)
+            if not seasons:
+                continue
+            if pk_sn is None or None in seasons or pk_sn in seasons:
+                return True
+    return False
+
+
+def _preview_source_payload(cfg, items, dedupe=None):
     """把单个 RSS 源的条目解析成预览所需的数据（匹配订阅、过滤、建议分组）。"""
     subs = cfg.get("subscriptions") or []
     flt = cfg.get("filter") or {}
@@ -6907,10 +7052,17 @@ def _preview_source_payload(cfg, items):
         guess = suggest_sub_title(it["title"])
         # 预览解析也带上命中的订阅：这样 season / offset / season_offset
         # 才能生效（例如发布组用 S01E189 绝对集号时也能显示成第4季第24集）。
-        _, season, episode = parse_episode(it["title"], hit)
+        parsed_series, season, episode = parse_episode(it["title"], hit)
         is_movie = guess_is_movie(it["title"], it.get("category") or "")
         pack = detect_season_pack(it["title"])
-        done = is_downloaded(it["guid"])
+        is_pack = bool(pack)
+        try:
+            skey, _, _ = series_key(it["title"], hit)
+        except Exception:
+            skey = ""
+        done = _preview_is_done(
+            it, guess, hit, parsed_series, skey, season, episode,
+            is_pack, is_movie, pack, dedupe)
         out.append({
             "title": it["title"],
             "size": it["size_h"],
@@ -6931,7 +7083,7 @@ def _preview_source_payload(cfg, items):
             "suggest": guess,
             "season": season,
             "episode": episode,
-            "is_pack": bool(pack),
+            "is_pack": is_pack,
             "pack_total": (pack or {}).get("total"),
             "link": it["dl_url"][:80] + "..." if it["dl_url"] else "",
         })
@@ -6943,6 +7095,7 @@ def _preview_source_payload(cfg, items):
                     "title": gkey,
                     "count": 0,
                     "free": 0,
+                    "done": 0,
                     "item_idx": len(out) - 1,
                     "season": season or None,
                     "is_movie": is_movie,
@@ -6950,6 +7103,8 @@ def _preview_source_payload(cfg, items):
                     "pack_total": (pack or {}).get("total"),
                 }
             g["count"] += 1
+            if done:
+                g["done"] += 1
             if it["free"]:
                 g["free"] += 1
             if g.get("season") is None and season:
@@ -6959,7 +7114,11 @@ def _preview_source_payload(cfg, items):
 
     # 不再截断到 24 部：之前单条更新的番剧（如只发 1 条）会被多版本电影挤出列表，
     # 明明 RSS 里有却看不到；前端默认展示前 10 部，其余由「展开全部 N 部」展开。
-    suggestions = sorted(groups.values(), key=lambda g: (-g["count"], g["title"]))
+    # 已下载过的分组（如手动下载的整季合集、已下载的电影）不再作为「未订阅」建议出现。
+    suggestions = [g for g in groups.values() if not g.get("done")]
+    for g in suggestions:
+        g.pop("done", None)
+    suggestions.sort(key=lambda g: (-g["count"], g["title"]))
     return out, suggestions
 
 
@@ -6993,6 +7152,10 @@ def api_preview():
         return jsonify({"ok": False, "msg": f"抓取失败: {e}"})
 
     now = time.strftime("%H:%M:%S")
+    try:
+        dedupe = load_preview_dedupe()
+    except Exception:
+        dedupe = None
     sources_out = []
     any_ok = False
     total_all = 0
@@ -7011,7 +7174,7 @@ def api_preview():
         for _it in items:
             if isinstance(_it, dict):
                 _it["_source"] = nm
-        out, suggestions = _preview_source_payload(cfg, items)
+        out, suggestions = _preview_source_payload(cfg, items, dedupe)
         sources_out.append({
             "index": idx, "name": nm, "ok": True, "msg": "",
             "total": len(items), "items": out,

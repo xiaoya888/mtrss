@@ -3931,10 +3931,11 @@ function pvMatchesFilter(it){
   if(!it) return false;
   switch(PV_FILTER){
     case 'ok': return pvIsOk(it);
-    case 'unmatched': return !it.match;
+    // 已下载的条目归到「已下载」页签，不再混在全部 / 未订阅里
+    case 'unmatched': return !it.match && !it.done;
     case 'filtered': return !!it.match && it.match_on !== false && !it.pass && !it.done;
     case 'done': return !!it.done;
-    default: return true;
+    default: return !it.done;
   }
 }
 function pvMatchesQuery(it){
@@ -4090,12 +4091,14 @@ function pvShowEmpty(kind, title, desc){
   if(cb) cb.style.display = kind === 'filter' ? '' : 'none';
 }
 function pvCounts(){
-  const c = {all: PV_ITEMS.length, ok: 0, unmatched: 0, filtered: 0, done: 0};
+  // 「全部」只统计未下载的条目；已下载的单独计数，放进「已下载」页签查看
+  const c = {all: 0, ok: 0, unmatched: 0, filtered: 0, done: 0};
   PV_ITEMS.forEach(it=>{
+    if(it.done){ c.done++; return; }
+    c.all++;
     if(pvIsOk(it)) c.ok++;
     if(!it.match) c.unmatched++;
-    if(it.match && it.match_on !== false && !it.pass && !it.done) c.filtered++;
-    if(it.done) c.done++;
+    if(it.match && it.match_on !== false && !it.pass) c.filtered++;
   });
   return c;
 }
