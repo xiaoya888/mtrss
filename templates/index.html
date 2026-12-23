@@ -9,7 +9,7 @@
 <link rel="apple-touch-icon" href="/favicon.ico">
 <meta name="theme-color" content="#e86843">
 <script>
-  // 尽早应用主题，避免刷新时闪白
+  // 尽早应用主题，避免刷新时闪白；同时按地址栏 hash 定位页签，避免刷新时先闪首页再切过去
   (function(){
     try{
       var saved = localStorage.getItem('mtrss-theme') || 'auto';
@@ -17,6 +17,13 @@
         (saved === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     }catch(e){}
+    try{
+      var h = (location.hash || '').replace('#', '');
+      var ok = {home:1, preview:1, subs:1, settings:1, history:1, logs:1};
+      document.documentElement.setAttribute('data-boot-tab', ok[h] ? h : 'home');
+    }catch(e){
+      document.documentElement.setAttribute('data-boot-tab', 'home');
+    }
   })();
 </script>
 <style>
@@ -292,6 +299,14 @@
   }
   .tabpane{display:none}
   .tabpane.active{display:block}
+  /* 刷新时按地址栏 hash 先显示目标页签（首帧就对），避免先闪一下首页 */
+  html[data-boot-tab] .tabpane{display:none}
+  html[data-boot-tab="home"] #pane-home,
+  html[data-boot-tab="preview"] #pane-preview,
+  html[data-boot-tab="subs"] #pane-subs,
+  html[data-boot-tab="settings"] #pane-settings,
+  html[data-boot-tab="history"] #pane-history,
+  html[data-boot-tab="logs"] #pane-logs{display:block}
   /* 左右滑动切页动效 */
   @keyframes swipeInNext{from{opacity:.35; transform:translateX(28px)} to{opacity:1; transform:none}}
   @keyframes swipeInPrev{from{opacity:.35; transform:translateX(-28px)} to{opacity:1; transform:none}}
@@ -384,7 +399,13 @@
       color:var(--dim); border-radius:10px; box-shadow:none;
     }
     .bottom-nav button .ico{font-size:18px; line-height:1}
-    .bottom-nav button.active{color:var(--brand); background:var(--brand-soft)}
+    .bottom-nav button.active,
+    html[data-boot-tab="home"] .bottom-nav button[data-tab="home"],
+    html[data-boot-tab="preview"] .bottom-nav button[data-tab="home"],
+    html[data-boot-tab="subs"] .bottom-nav button[data-tab="subs"],
+    html[data-boot-tab="history"] .bottom-nav button[data-tab="history"],
+    html[data-boot-tab="logs"] .bottom-nav button[data-tab="logs"],
+    html[data-boot-tab="settings"] .bottom-nav button[data-tab="settings"]{color:var(--brand); background:var(--brand-soft)}
     main{padding:14px 12px 30px; padding-bottom:88px}
     .home-title{font-size:25px}
     /* 手机端顶栏压缩成单行，把空间留给内容 */
@@ -1403,12 +1424,24 @@
   .side-nav button .ico{display:inline-flex; width:19px; height:19px; flex:none}
   .side-nav button .ico svg{width:19px; height:19px; display:block}
   .side-nav button:hover{background:var(--fill-light); color:var(--text)}
-  .side-nav button.active{
+  .side-nav button.active,
+  html[data-boot-tab="home"] .side-nav button[data-tab="home"],
+  html[data-boot-tab="preview"] .side-nav button[data-tab="home"],
+  html[data-boot-tab="subs"] .side-nav button[data-tab="subs"],
+  html[data-boot-tab="history"] .side-nav button[data-tab="history"],
+  html[data-boot-tab="logs"] .side-nav button[data-tab="logs"],
+  html[data-boot-tab="settings"] .side-nav button[data-tab="settings"]{
     color:var(--side-active-text); font-weight:700;
     background:var(--brand-soft);
     box-shadow:inset 0 0 0 1px var(--brand-line);
   }
-  .side-nav button.active::before{
+  .side-nav button.active::before,
+  html[data-boot-tab="home"] .side-nav button[data-tab="home"]::before,
+  html[data-boot-tab="preview"] .side-nav button[data-tab="home"]::before,
+  html[data-boot-tab="subs"] .side-nav button[data-tab="subs"]::before,
+  html[data-boot-tab="history"] .side-nav button[data-tab="history"]::before,
+  html[data-boot-tab="logs"] .side-nav button[data-tab="logs"]::before,
+  html[data-boot-tab="settings"] .side-nav button[data-tab="settings"]::before{
     content:""; position:absolute; left:0; top:50%; transform:translateY(-50%);
     width:3px; height:18px;
     border-radius:0 999px 999px 0;
@@ -1517,7 +1550,7 @@
   </div>
 
   <nav class="side-nav">
-    <button class="active" data-tab="home" title="首页">
+    <button data-tab="home" title="首页">
       <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/><path d="M9.5 20v-5.5h5V20"/></svg></span>
       <span>首页</span>
     </button>
@@ -2144,7 +2177,7 @@
     <div class="dl-head">
       <div>
         <h2 class="dl-title">下载</h2>
-        <p class="dl-sub" id="dlSub">共 0 个任务 · 0 个进行中</p>
+        <p class="dl-sub" id="dlSub">正在加载下载任务…</p>
       </div>
     </div>
 
@@ -2188,8 +2221,8 @@
         <div class="dl-empty-icon" id="dlEmptyIcon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4 20h16"/></svg>
         </div>
-        <div class="dl-empty-title" id="dlEmptyTitle">当前无下载中任务</div>
-        <div class="dl-empty-desc" id="dlEmptyDesc">有新番更新时会自动开始下载</div>
+        <div class="dl-empty-title" id="dlEmptyTitle">正在加载下载任务…</div>
+        <div class="dl-empty-desc" id="dlEmptyDesc">正在读取 qBittorrent 任务列表</div>
       </div>
     </div>
 
@@ -2338,6 +2371,7 @@ window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', ()=
 
 // ---------------- tabs
 function switchTab(name){
+  try{ document.documentElement.setAttribute('data-boot-tab', name); }catch(e){}
   const navName = (name === 'preview') ? 'home' : name;
   document.querySelectorAll('.tabs button, .side-nav button, .bottom-nav button').forEach(x=>{
     x.classList.toggle('active', x.dataset.tab === navName);
@@ -6273,7 +6307,7 @@ window.addEventListener('hashchange', ()=>{
 </div>
 
 <nav class="bottom-nav" id="bottomNav">
-  <button class="active" data-tab="home"><span class="ico">🏠</span><span>首页</span></button>
+  <button data-tab="home"><span class="ico">🏠</span><span>首页</span></button>
   <button data-tab="subs"><span class="ico">📋</span><span>订阅</span></button>
   <button data-tab="history"><span class="ico">⬇️</span><span>下载</span></button>
   <button data-tab="logs"><span class="ico">📄</span><span>日志</span></button>
