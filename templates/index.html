@@ -1778,16 +1778,12 @@
             </div>
             <div class="grid g2">
               <div class="set-field">
-                <label>每页条数</label>
-                <input type="number" id="rss_page_size" min="10" max="500">
-              </div>
-              <div class="set-field">
                 <label>检查间隔（分钟）</label>
                 <input type="number" id="interval_minutes" min="1" max="1440">
               </div>
             </div>
             <div class="rss-test-res" id="rssTestResult" aria-live="polite"></div>
-            <p class="hint" style="margin-top:0">每页条数建议 100 以上：条数太少时，多部番剧同时更新可能在同一批新种里漏掉。点右上角「测试连接」可一次验证全部 RSS 源（只抓取，不产生下载）。</p>
+            <p class="hint" style="margin-top:0">每个 RSS 源抓取多少条由链接自身的参数决定。点右上角「测试连接」可一次验证全部 RSS 源（只抓取，不产生下载）。</p>
           </div>
         </div>
       </div>
@@ -3485,7 +3481,6 @@ function applyConfig(c){
     ? c.rss_sources
     : (c.rss_url ? [{name:'RSS 1', url:c.rss_url}] : []);
   renderRssSources(rssList);
-  document.getElementById('rss_page_size').value = c.rss_page_size || 100;
   document.getElementById('interval_minutes').value = c.interval_minutes || 15;
 
   const q = c.qbittorrent || {};
@@ -3532,7 +3527,6 @@ async function saveSettings(btn){
   const cfg = {
     rss_url: rssPick.sources.length ? rssPick.sources[0].url : '',
     rss_sources: rssPick.sources,
-    rss_page_size: parseInt(document.getElementById('rss_page_size').value)||100,
     interval_minutes: parseInt(document.getElementById('interval_minutes').value)||15,
     proxy: document.getElementById('net_proxy').value.trim(),
     qbittorrent: {
