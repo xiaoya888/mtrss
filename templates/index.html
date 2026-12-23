@@ -4970,6 +4970,10 @@ function dlCardHtml(it, hideTags, opts){
   const episode = Number(it.episode);
   const epChip = (!nameOverride && !it.manual_title && Number.isFinite(episode) && episode > 0)
     ? `<span class="dl-ep-chip">第${episode}集</span>` : '';
+  // 来源 RSS 源（每个任务单独显示：同组里不同集可能来自不同 RSS 源）
+  const srcName = String((it && it.source) || '').trim();
+  const srcChip = srcName
+    ? `<span class="dl-source-chip" title="来自 RSS 源：${esc(srcName)}">${esc(srcName)}</span>` : '';
   const tip = nameOverride
     ? (orig || pname)
     : ((orig && orig !== pname) ? `${pname} · 原名：${orig}` : pname);
@@ -4986,7 +4990,7 @@ function dlCardHtml(it, hideTags, opts){
   return `<article class="dl-card tone-${tone}${done ? ' is-done' : ''}${opts.row ? ' is-row' : ''}">
     <div class="dl-card-head">
       <div class="dl-head-main">
-        <div class="dl-name-line">${seasonChip}<h4 class="dl-name" title="${esc(tip)}">${esc(pname)}</h4>${epChip}${kindBadge ? `<span class="dl-kind-badge">${kindBadge}</span>` : ''}</div>
+        <div class="dl-name-line">${seasonChip}<h4 class="dl-name" title="${esc(tip)}">${esc(pname)}</h4>${epChip}${kindBadge ? `<span class="dl-kind-badge">${kindBadge}</span>` : ''}${srcChip}</div>
         ${showOrig ? `<div class="dl-origin" title="${esc(orig)}">原名：${esc(orig)}</div>` : ''}
       </div>
       <span class="dl-state-pill tone-${tone}"><span class="dl-state-dot"></span><span class="dl-state-label">${esc(dlStateLabel(it.state))}</span></span>
@@ -5083,11 +5087,6 @@ function dlRenderGroups(list, items, tab){
   let groups = [];
   map.forEach((arr, key)=>{
     const allColl = arr.every(x=>x.is_collection);
-    const sources = [];
-    arr.forEach(x=>{
-      const s = String((x && x.source) || '').trim();
-      if(s && sources.indexOf(s) < 0) sources.push(s);
-    });
     groups.push({
       key,
       items: dlGroupItems(arr),
@@ -5095,7 +5094,6 @@ function dlRenderGroups(list, items, tab){
       // 只有整组都是合集时才在组头标「合集」，混合组由卡片自己标
       collCount: allColl ? arr.length : 0,
       allColl,
-      sources,
       pct: dlGroupProgressPct(arr)
     });
   });
@@ -5107,7 +5105,7 @@ function dlRenderGroups(list, items, tab){
   const sig = JSON.stringify([
     tab, DL_SORT, DL_ORDER,
     Array.from(DL_CLOSED_EPS).sort(),
-    groups.map(g=>[g.key, g.sources, DL_OPEN_GROUPS.has(tab + '|' + g.key) ? 1 : 0,
+    groups.map(g=>[g.key, DL_OPEN_GROUPS.has(tab + '|' + g.key) ? 1 : 0,
       g.items.map(it=>[dlKey(it), it.state, dlPct(it.progress), it.size, it.completed,
         it.is_collection, it.manual_kind, it.manual_title, it.season, it.episode, it.name, it.tagList, it.group_tag, it.source])])
   ]);
@@ -5144,7 +5142,6 @@ function dlRenderGroups(list, items, tab){
       <button type="button" class="dl-group-head" onclick="toggleDlGroup(${gi})" aria-expanded="${open ? 'true' : 'false'}">
         <span class="dl-group-caret">${DL_ICO_GROUP}</span>
         <span class="dl-group-name" title="${esc(g.key)}">${esc(g.key)}</span>
-        ${g.sources.length ? `<span class="dl-source-chip" title="来自 RSS 源：${esc(g.sources.join(' / '))}">${esc(g.sources.join(' / '))}</span>` : ''}
         <span class="dl-group-meta">${meta}</span>
         ${tab === 'downloading' ? `<span class="dl-group-progress" aria-hidden="true"><i style="width:${g.pct}%"></i></span>` : ''}
       </button>
