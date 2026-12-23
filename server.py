@@ -3207,6 +3207,56 @@ def build_rss_sources(cfg):
     return srcs
 
 
+def migrate_sub_rss_sources(old_srcs, new_srcs, subs):
+    """RSS 源改名后按 URL 同步订阅里的 rss_source（旧名 -> 新名）。
+
+    返回 (修改条数, {旧名: 新名})。按 URL 对应，源被删掉或凭据换新时不乱改。
+    """
+    old_url, new_name = {}, {}
+    for src in _clean_rss_sources(old_srcs):
+        old_url[src["name"].strip()] = src["url"].strip()
+    for src in _clean_rss_sources(new_srcs):
+        new_name[src["url"].strip()] = src["name"].strip()
+    rename, changed = {}, 0
+    for sub in (subs or []):
+        if not isinstance(sub, dict):
+            continue
+        cur = str(sub.get("rss_source") or "").strip()
+        if not cur:
+            continue
+        url = old_url.get(cur)
+        if not url:
+            continue
+        nn = new_name.get(url)
+        if nn and nn != cur:
+            sub["rss_source"] = nn
+            rename[cur] = nn
+            changed += 1
+    return changed, rename
+
+
+def rename_task_sources(rename):
+    """下载任务卡片上的来源名也跟着改名，避免仍显示旧源名。"""
+    if not rename:
+        return 0
+    n = 0
+    try:
+        conn = db_conn()
+        try:
+            for old, new in rename.items():
+                cur = conn.execute(
+                    "UPDATE task_source SET source=? WHERE source=?",
+                    (new, old),
+                )
+                n += cur.rowcount or 0
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        log(f"同步任务来源名失败: {e}", "WARN", "RSS")
+    return n
+
+
 def fetch_rss_sources(cfg, sources=None):
     """逐个抓取 RSS 源；单个源失败不影响其它源。返回 [(source, items, error)]。"""
     srcs = sources if sources is not None else build_rss_sources(cfg)
@@ -5038,6 +5088,7 @@ def api_config():
 
     new_cfg = request.get_json(force=True, silent=True) or {}
     cfg = load_config()
+    old_srcs = build_rss_sources(cfg)
     # 整份配置保存（设置页）也拦重复订阅，避免同标题/同 TMDB ID 写入两条
     if isinstance(new_cfg.get("subscriptions"), list):
         dup = _find_dup_sub(new_cfg.get("subscriptions") or [])
@@ -5080,6 +5131,15 @@ def api_config():
         elif u:
             cfg["rss_sources"] = [{"name": "RSS 1", "url": u}]
         cfg["rss_url"] = u
+    # RSS 源改名：订阅里记录的是源名称，保存设置时按 URL 对齐旧名→新名
+    new_srcs = build_rss_sources(cfg)
+    if old_srcs != new_srcs:
+        n_sub, rename = migrate_sub_rss_sources(
+            old_srcs, new_srcs, cfg.get("subscriptions") or [])
+        if n_sub:
+            log(f"RSS 源改名：已同步 {n_sub} 条订阅的来源名（{rename}）",
+                "INFO", "配置")
+        rename_task_sources(rename)
     # 代理已分层：RSS 用顶层 proxy，TMDB / 海报用 tmdb.proxy（可单独留空回退全局），
     # 两个字段都按提交值保存，不再清理 tmdb.proxy
     save_config(cfg)
