@@ -2981,15 +2981,83 @@ def _tmdb_full_info(cfg, info):
 
 
 _SUB_CAT_CACHE = {"ts": 0.0, "map": {}}
+_SUB_CAT_REFRESHING = False
+_SUB_CAT_REFRESH_LOCK = threading.Lock()
 _TITLE_CAT_CACHE = {}
+_TITLE_CAT_PENDING = set()
+_TITLE_CAT_PENDING_LOCK = threading.Lock()
 _CAT_CACHE_TTL = 300
 
 
-def _sub_cat_map(cfg):
-    """订阅标题(归一化) -> 分类（动漫 / 电影 / 电视剧…），短时缓存避免每次列表都查 TMDB。"""
-    now = time.time()
-    if _SUB_CAT_CACHE["map"] and now - float(_SUB_CAT_CACHE["ts"] or 0) < _CAT_CACHE_TTL:
-        return _SUB_CAT_CACHE["map"]
+def _tmdb_cached_full(cache, info, lang):
+    """只用本地 TMDB 缓存补全 genres（不联网）。取不到返回 None。"""
+    if not isinstance(info, dict) or not info:
+        return None
+    if isinstance(info.get("genres"), list):
+        return info
+    tid = str(info.get("id") or "").strip()
+    if not tid:
+        return None
+    hk = "movie" if info.get("kind") == "movie" else "tv"
+    det = cache.get(f"id:{hk}:{tid}|{lang}")
+    if not isinstance(det, dict) or not isinstance(det.get("genres"), list):
+        other = "tv" if hk == "movie" else "movie"
+        det = cache.get(f"id:{other}:{tid}|{lang}")
+    if isinstance(det, dict) and isinstance(det.get("genres"), list):
+        merged = dict(det)
+        if info.get("kind"):
+            merged["kind"] = info.get("kind")
+        return merged
+    return None
+
+
+def _tmdb_cached_sub_info(cfg, sub):
+    """只读本地 TMDB 缓存拿订阅详情，不发网络请求。"""
+    t = cfg.get("tmdb") or {}
+    if not t.get("enabled", True) or not (t.get("api_key") or "").strip():
+        return None
+    cache = _load_tmdb_cache()
+    lang = t.get("language") or "zh-CN"
+    manual = str(sub.get("tmdb_id") or "").strip()
+    kind = "movie" if sub.get("is_movie") else "tv"
+    if manual:
+        for k in (kind, ("tv" if kind == "movie" else "movie")):
+            hit = cache.get(f"id:{k}:{manual}|{lang}")
+            if isinstance(hit, dict) and isinstance(hit.get("genres"), list):
+                return hit
+        return None
+    title = str(sub.get("title") or "").strip()
+    if not title:
+        return None
+    kind_arg = "movie" if sub.get("is_movie") else "auto"
+    hit = cache.get(f"{title}|{lang}|{kind_arg}")
+    return _tmdb_cached_full(cache, hit, lang)
+
+
+def _sub_cat_map_from_cache(cfg):
+    """从本地缓存算订阅分类映射（快，不联网）。"""
+    out = {}
+    for s in cfg.get("subscriptions") or []:
+        title = str(s.get("title") or "").strip()
+        if not title:
+            continue
+        info = _tmdb_cached_sub_info(cfg, s)
+        if not info:
+            continue
+        try:
+            cat = tmdb_category(info, movie=bool(s.get("is_movie")))
+        except Exception:
+            cat = ""
+        if not cat:
+            continue
+        for key in (title, _strip_suffix(title)):
+            nk = _norm_title(key)
+            if nk and nk not in out:
+                out[nk] = cat
+    return out
+
+
+def _compute_sub_cat_map(cfg):
     out = {}
     for s in cfg.get("subscriptions") or []:
         title = str(s.get("title") or "").strip()
@@ -3007,9 +3075,128 @@ def _sub_cat_map(cfg):
             nk = _norm_title(key)
             if nk and nk not in out:
                 out[nk] = cat
-    if out:
-        _SUB_CAT_CACHE.update({"ts": now, "map": out})
     return out
+
+
+def _kick_sub_cat_refresh(cfg):
+    """后台刷新订阅分类缓存（同一时间只跑一个），请求线程不等待网络。"""
+    global _SUB_CAT_REFRESHING
+    with _SUB_CAT_REFRESH_LOCK:
+        if _SUB_CAT_REFRESHING:
+            return
+        _SUB_CAT_REFRESHING = True
+
+    def run():
+        global _SUB_CAT_REFRESHING
+        try:
+            out = _compute_sub_cat_map(cfg)
+            if out:
+                _SUB_CAT_CACHE.update({"ts": time.time(), "map": out})
+        except Exception as e:
+            log(f"刷新订阅分类缓存失败: {e}", "WARN", "TMDB")
+        finally:
+            with _SUB_CAT_REFRESH_LOCK:
+                _SUB_CAT_REFRESHING = False
+
+    threading.Thread(target=run, daemon=True, name="sub-cat-refresh").start()
+
+
+def _sub_cat_map(cfg):
+    """订阅标题(归一化) -> 分类（动漫 / 电影 / 电视剧…）。
+    只从本地缓存快速返回；过期或缺失时交给后台线程刷新，绝不阻塞下载列表请求。"""
+    now = time.time()
+    cached = _SUB_CAT_CACHE.get("map") or {}
+    if cached and now - float(_SUB_CAT_CACHE.get("ts") or 0) < _CAT_CACHE_TTL:
+        return cached
+    quick = _sub_cat_map_from_cache(cfg)
+    if quick:
+        _SUB_CAT_CACHE["map"] = quick
+    _kick_sub_cat_refresh(cfg)
+    return quick or cached
+
+
+def _title_cat_from_cache(cfg, title, movie=None):
+    """只读本地 TMDB 缓存按标题拿分类（不联网）。"""
+    tcfg = cfg.get("tmdb") or {}
+    if not (tcfg.get("enabled", True) and (tcfg.get("api_key") or "").strip()):
+        return ""
+    cache = _load_tmdb_cache()
+    lang = tcfg.get("language") or "zh-CN"
+    kind = "movie" if movie else "auto"
+    t = str(title or "").strip()
+    cands = [t]
+    alt = _strip_suffix(t)
+    if alt and alt != t:
+        cands.append(alt)
+    for q in cands:
+        info = cache.get(f"{q}|{lang}|{kind}")
+        full = _tmdb_cached_full(cache, info, lang)
+        if not full:
+            continue
+        try:
+            cat = tmdb_category(full, movie=movie)
+        except Exception:
+            cat = ""
+        if cat:
+            return cat
+    return ""
+
+
+def _title_cat_cached(cfg, title, movie=None):
+    t = str(title or "").strip()
+    if not t:
+        return ""
+    nk = _norm_title(t)
+    now = time.time()
+    hit = _TITLE_CAT_CACHE.get(nk)
+    if hit and now - float(hit.get("ts") or 0) < 6 * 3600:
+        return str(hit.get("cat") or "")
+    cat = _title_cat_from_cache(cfg, t, movie=movie)
+    if cat:
+        _TITLE_CAT_CACHE[nk] = {"ts": now, "cat": cat}
+    return cat
+
+
+def _title_cat_async(cfg, hash_, title, movie=None):
+    """下载列表请求里用：有缓存直接返回；没缓存就后台查一次并写回任务，避免卡住列表。"""
+    cat = _title_cat_cached(cfg, title, movie)
+    if cat:
+        if hash_:
+            try:
+                save_task_cat(hash_, cat)
+            except Exception:
+                pass
+        return cat
+    t = str(title or "").strip()
+    if not t:
+        return ""
+    tcfg = cfg.get("tmdb") or {}
+    if not (tcfg.get("enabled", True) and (tcfg.get("api_key") or "").strip()):
+        return ""
+    nk = _norm_title(t) or t
+    now = time.time()
+    hit = _TITLE_CAT_CACHE.get(nk)
+    if hit and not hit.get("cat") and now - float(hit.get("ts") or 0) < 6 * 3600:
+        return ""
+    with _TITLE_CAT_PENDING_LOCK:
+        if nk in _TITLE_CAT_PENDING:
+            return ""
+        _TITLE_CAT_PENDING.add(nk)
+
+    def run():
+        try:
+            c = _title_cat(cfg, t, movie=movie)
+            if c and hash_:
+                try:
+                    save_task_cat(hash_, c)
+                except Exception:
+                    pass
+        finally:
+            with _TITLE_CAT_PENDING_LOCK:
+                _TITLE_CAT_PENDING.discard(nk)
+
+    threading.Thread(target=run, daemon=True, name="title-cat").start()
+    return ""
 
 
 def _title_cat(cfg, title, movie=None):
@@ -7281,14 +7468,9 @@ def api_torrents():
                 cat = sub_cat.get(nk) or sub_cat.get(_norm_title(_strip_suffix(cat_title))) or ""
             if not cat and cat_title:
                 try:
-                    cat = _title_cat(cfg, cat_title, movie=(manual_kind == "movie"))
+                    cat = _title_cat_async(cfg, hl, cat_title, movie=(manual_kind == "movie"))
                 except Exception:
                     cat = ""
-                if cat and m:
-                    try:
-                        save_task_cat(hl, cat)
-                    except Exception:
-                        pass
         items.append({
             "hash": h,
             "name": t.get("name") or "",

@@ -2347,7 +2347,10 @@ function switchTab(name){
   if(pane) pane.classList.add('active');
   if(name === 'preview') loadPreview();
   if(name === 'logs'){ logAutoInit(); ensureLogTimer(); loadLogs(true); }
-  if(name === 'history') startDlPolling(); else stopDlPolling();
+  if(name === 'history'){
+    startDlPolling();
+    if(typeof DL_LOADED !== 'undefined' && DL_LOADED) dlRender();
+  } else stopDlPolling();
   if(name === 'home') loadHome();
   if(name === 'subs') refreshSubsConfig();
   if(name === 'settings') ensureSetTab();
@@ -4855,6 +4858,9 @@ let DL_SORT = 'name';
 let DL_ORDER = 'asc';
 let DL_ERROR = '';
 let DL_TIMER = null;
+let DL_LOADING = false;
+let DL_LOADED = false;
+let DL_FETCHING = null;
 
 const DL_STATE_LABELS = {
   forcedDL:'强制下载', downloading:'下载中', forcedMetaDL:'获取元数据', metaDL:'元数据',
@@ -5201,6 +5207,10 @@ function dlRender(){
         if(icon) icon.innerHTML = DL_ICO_EMPTY_WARN;
         if(title) title.textContent = '无法获取下载任务';
         if(desc) desc.textContent = DL_ERROR;
+      } else if(DL_LOADING && !DL_LOADED){
+        if(icon) icon.innerHTML = DL_ICO_EMPTY_DL;
+        if(title) title.textContent = '正在加载下载任务…';
+        if(desc) desc.textContent = '正在读取 qBittorrent 任务列表';
       } else {
         const done = DL_TAB === 'completed';
         if(icon) icon.innerHTML = done ? DL_ICO_EMPTY_DONE : DL_ICO_EMPTY_DL;
@@ -5216,20 +5226,35 @@ function dlRender(){
   dlRenderGroups(list, sourceItems, DL_TAB);
 }
 async function loadDownloads(){
-  try{
-    const r = await api('/api/torrents');
-    if(r && r.ok){
-      DL_ERROR = '';
-      DL_ITEMS = Array.isArray(r.items) ? r.items : [];
-    } else {
-      DL_ERROR = (r && r.msg) || '无法读取下载任务';
+  if(DL_FETCHING) return DL_FETCHING;
+  DL_LOADING = true;
+  if(!DL_LOADED) dlRender();
+  DL_FETCHING = (async ()=>{
+    try{
+      const r = await api('/api/torrents');
+      if(r && r.ok){
+        DL_ERROR = '';
+        DL_ITEMS = Array.isArray(r.items) ? r.items : [];
+      } else {
+        DL_ERROR = (r && r.msg) || '无法读取下载任务';
+        DL_ITEMS = [];
+      }
+    }catch(e){
+      DL_ERROR = '请求失败: ' + (e && e.message ? e.message : '网络错误');
       DL_ITEMS = [];
+    }finally{
+      DL_LOADING = false;
+      DL_LOADED = true;
+      DL_FETCHING = null;
     }
-  }catch(e){
-    DL_ERROR = '请求失败: ' + (e && e.message ? e.message : '网络错误');
-    DL_ITEMS = [];
-  }
-  dlRender();
+    dlRender();
+  })();
+  return DL_FETCHING;
+}
+function prefetchDownloads(){
+  // 首屏渲染完后提前拉一次下载列表：点「下载」时直接用已取到的数据秒开
+  if(DL_LOADED || DL_FETCHING || DL_TIMER) return;
+  loadDownloads();
 }
 // ---- 单个下载任务操作：暂停 / 继续 / 删除
 let _dlDelResolve = null;
@@ -5304,8 +5329,11 @@ async function dlAskDelete(hash){
 function startDlPolling(){
   if(DL_TIMER) return;
   loadDownloads();
-  DL_TIMER = setInterval(loadDownloads, 3000);
+  DL_TIMER = setInterval(()=>{ if(!document.hidden) loadDownloads(); }, 3000);
 }
+document.addEventListener('visibilitychange', ()=>{
+  if(!document.hidden && DL_TIMER) loadDownloads();
+});
 function stopDlPolling(){
   if(DL_TIMER){ clearInterval(DL_TIMER); DL_TIMER = null; }
 }
@@ -6000,10 +6028,13 @@ window.addEventListener('hashchange', ()=>{
   }
   try{
     applyConfig(initCfg);
-    await loadStatus();
-    loadHome();
+    // 状态探测（qB 连接/版本）不阻塞首屏：当前页签的数据先出来，徽章连上后再更新
+    loadStatus();
     const hh = (location.hash || '').replace('#', '');
     if(hh && document.getElementById('pane-' + hh)) switchTab(hh);
+    else switchTab('home');
+    // 提前拉一次下载任务，之后点「下载」不用等网络
+    setTimeout(prefetchDownloads, 120);
     if(initTry > 0){ toast('已重新连接服务', 'ok'); }
   }catch(e){
     console.error('[mtrss] 初始化渲染失败:', e);
