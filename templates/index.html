@@ -1152,12 +1152,12 @@
   .dl-ep-caret{transform:rotate(90deg)}
   .dl-ep-block-head[aria-expanded="false"] .dl-ep-caret{transform:none}
   .dl-ep-block-count{margin-left:auto; font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums}
-  .dl-ep-block .dl-card.is-row{position:relative; overflow:visible; border:none; border-radius:0;
+  .dl-ep-block .dl-card{position:relative; overflow:visible; border:none; border-radius:0;
     background:transparent; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none;
     padding:12px 14px 12px 16px}
-  .dl-ep-block .dl-card.is-row + .dl-card.is-row{border-top:1px solid var(--app-border)}
-  .dl-ep-block .dl-card.is-row::before{display:none}
-  .dl-ep-block .dl-card.is-row:hover{background:var(--app-surface-hover)}
+  .dl-ep-block .dl-card + .dl-card{border-top:1px solid var(--app-border)}
+  .dl-ep-block .dl-card::before{display:none}
+  .dl-ep-block .dl-card:hover{background:var(--app-surface-hover)}
   @media(max-width:700px){
     .dl-title{font-size:20px}
     .dl-toolbar{gap:8px; align-items:center}
@@ -5085,15 +5085,22 @@ function dlEpBlockHtml(block, tab, cardOpts, epIdx){
   const showHead = block.season > 0;
   const closed = DL_CLOSED_EPS.has(DL_EP_KEYS[epIdx]);
   const caret = showHead ? `<span class="dl-group-caret dl-ep-caret">${DL_ICO_GROUP}</span>` : '';
-  const countHtml = `<span class="dl-ep-block-count">${items.length} 集</span>`;
+  const hasManual = items.some(it=>it.manual_title);
+  const countHtml = `<span class="dl-ep-block-count">${items.length} ${hasManual ? '个任务' : '集'}</span>`;
   // 季标题带上作品名（如「第5季 镇魂街」），下面每集只显示第N集，避免重复
-  const nameIt = showHead ? items.find(it=>String(dlDisplayName(it) || '').trim()) : null;
+  const nameIt = showHead ? (items.find(it=>!it.manual_title && String(dlDisplayName(it) || '').trim())
+    || items.find(it=>String(dlDisplayName(it) || '').trim())) : null;
   const blockName = nameIt ? dlDisplayName(nameIt) : '';
   const head = showHead
     ? `<button type="button" class="dl-ep-block-head" onclick="toggleDlEpBlock(${epIdx})" aria-expanded="${closed ? 'false' : 'true'}"><span class="dl-season-chip">第${block.season}季</span>${blockName ? `<span class="dl-ep-block-name" title="${esc(blockName)}">${esc(blockName)}</span>` : ''}${countHtml}${caret}</button>`
     : '';
   const rows = closed ? ''
     : items.map(it=>{
+        // 同季的手动合集并入该季块：季号由季块头统一显示，卡片保留「合集 / 手动添加」和原名，不再重复标第N季
+        if(it.manual_title){
+          const collOpts = Object.assign({}, cardOpts, {hideSeason: showHead});
+          return dlCardHtml(it, true, collOpts);
+        }
         const ep = Number(it.episode);
         const rowOpts = Object.assign({}, cardOpts, {row: true, hideSeason: showHead});
         if(showHead && blockName && Number.isFinite(ep) && ep > 0) rowOpts.nameOverride = `第${ep}集`;
@@ -5202,21 +5209,24 @@ function dlRenderGroups(list, items, tab){
     let body = '';
     if(open){
       const cardOpts = {done: tab === 'completed'};
-      // 组内合集/电影保持独立卡片；单集按季合并为连续块（左侧色条贯穿整季，集间细分隔线）
-      g.items.filter(it=>it.manual_title).forEach(it=>{ body += dlCardHtml(it, true, cardOpts); });
-      const eps = g.items.filter(it=>!it.manual_title);
-      const blocks = [];
-      eps.forEach(it=>{
+      // 同季的合集与单集合并进同一个季块（季头只出现一次）；
+      // 无季号的合集/电影（如手动电影）保持独立卡片
+      const seasonMap = new Map();
+      g.items.forEach(it=>{
         const s = Number(it.season);
         const season = (Number.isFinite(s) && s > 0) ? s : 0;
-        const last = blocks[blocks.length - 1];
-        if(last && last.season === season) last.items.push(it);
-        else blocks.push({season, items:[it]});
+        if(it.manual_title && season === 0){
+          body += dlCardHtml(it, true, cardOpts);
+          return;
+        }
+        if(!seasonMap.has(season)) seasonMap.set(season, []);
+        seasonMap.get(season).push(it);
       });
-      blocks.forEach(b=>{
+      Array.from(seasonMap.keys()).sort((a,b)=>a-b).forEach(season=>{
+        const block = {season, items: seasonMap.get(season)};
         const epIdx = DL_EP_KEYS.length;
-        DL_EP_KEYS.push(tab + '|' + g.key + '|' + b.season);
-        body += dlEpBlockHtml(b, tab, cardOpts, epIdx);
+        DL_EP_KEYS.push(tab + '|' + g.key + '|' + season);
+        body += dlEpBlockHtml(block, tab, cardOpts, epIdx);
       });
     }
     return `<section class="dl-group${open ? ' is-open' : ''}">
